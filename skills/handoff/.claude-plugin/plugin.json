@@ -1,0 +1,7 @@
+{
+  "name": "handoff",
+  "version": "0.1.0",
+  "license": "LicenseRef-MITNC-1.0",
+  "description": "Moves work to a fresh context through a handoff file instead of a compaction summary",
+  "types": "./types/index.d.ts"
+}
