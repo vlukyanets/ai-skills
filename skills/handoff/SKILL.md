@@ -45,8 +45,10 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 > `git status` and `git log`; if they differ, trust the repo and tell the user
 > what changed. Then say in 2-3 lines where things stand, and start on the first
 > next step not marked WAIT. If a detail is missing, search the old transcript
-> (grep it, it is large) before asking the user.
+> (grep it, it is large) before asking the user. Talk to the user in the language
+> given below, from your first message.
 
+- Language: <the language the user writes in; add any different one they want for code, comments or docs>
 - Written: <date and time>
 - Directory: <absolute path>, branch <branch>
 - Old session: `${CLAUDE_SESSION_ID}`, transcript at `~/.claude/projects/*/${CLAUDE_SESSION_ID}.jsonl`
@@ -56,7 +58,9 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 
 ## User's instructions
 <Every rule, preference and limit still in force, close to their own words.
-Where they changed their mind, give only the latest version, marked "(changed)".>
+Where they changed their mind, give only the latest version, marked "(changed)".
+Then how they like to work, as far as their corrections and choices showed it,
+each marked "(inferred)".>
 
 ## State
 - Done: <what, and in which files>
@@ -69,6 +73,12 @@ Where they changed their mind, give only the latest version, marked "(changed)".
 ## Decisions and dead ends
 - <Decision>: <why>
 - Tried <approach>: <why it failed>
+
+## Findings
+<Facts learned along the way that the next session would otherwise have to work
+out again: how the project, tools or environment really behave. For each, how it
+is known: seen in a run, read in a file, or told by the user. Leave out what the
+code or README makes plain.>
 
 ## Next steps
 1. <First concrete action: file, command, what done looks like>
@@ -86,7 +96,7 @@ Ask: could I do step 1 from this file alone, without breaking an instruction? Fi
 
 ### 5. Switch
 
-- **A `start_session` tool exists** (Claude desktop app; it may be deferred, so look with ToolSearch): typing /handoff is the user's request to start the session, so start it now with `initiation: "user_asked"`, `context: "fresh"`, `use_worktree: false`. The prompt is `Read <absolute path> and continue the work it describes.` The background is the Goal in a sentence or two. If the call is refused, use the next option.
+- **A `start_session` tool exists** (Claude desktop app; it may be deferred, so look with ToolSearch): typing /handoff is the user's request to start the session, so start it now with `initiation: "user_asked"`, `context: "fresh"`, `use_worktree: false`. The prompt is `Read <absolute path> and continue the work it describes.`, written in the user's language. The background is the Goal in a sentence or two. If the call is refused, use the next option.
 - **Otherwise**: only the user can clear or open a session. Tell them to type `/clear`, then `/handoff resume <file name>`.
 
 End with the file path, the first next step, anything not verified, and, if there are any, the secrets they must supply again. Then make no more edits here: the new session owns these files now.
