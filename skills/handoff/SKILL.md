@@ -129,4 +129,4 @@ Then make no more edits here: the new session owns these files now. If a finish 
    - **Finished**: read the result and use it as the entry says. A subagent's output file is its whole transcript, so read only the end.
    - **Still going**: do not start a second one. You may get no notice when it ends, so check again when you need the result.
    - **Lost** (its process is gone and the output has no proper end): start it again only if the entry says so. Otherwise tell the user and ask.
-4. Leave the file in place; the user decides when to delete it.
+4. Leave the file in place. Old ones are deleted automatically.

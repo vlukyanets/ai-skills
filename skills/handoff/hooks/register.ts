@@ -154,13 +154,47 @@ const git = async ($: EngineInterface, cwd: string, ...args: string[]) => {
   }
 }
 
-/** `<Claude folder>/handoffs/<project path with - for />`, as SKILL.md describes it. */
-const handoffFolder = async ($: EngineInterface, root: string) => {
+/** `<Claude folder>/handoffs`: one folder in it for each project. */
+const allHandoffs = async ($: EngineInterface) => {
   const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
   const claude = (await $.env.get('CLAUDE_CONFIG_DIR')) || (home && `${home}/.claude`)
   if (!claude) throw new Error('cannot find the Claude folder')
 
-  return `${claude}/handoffs/${root.replace(/[\\/:]/g, '-')}`
+  return `${claude}/handoffs`
+}
+
+/** The project's own folder, its path with `-` for `/`, as SKILL.md describes it. */
+const handoffFolder = async ($: EngineInterface, root: string) =>
+  `${await allHandoffs($)}/${root.replace(/[\\/:]/g, '-')}`
+
+const DAY = 24 * 60 * 60 * 1000
+const HANDOFF_NAME = /^\d{4}-\d{2}-\d{2}-\d{4}(\d{2})?-.+\.md$/
+
+/**
+ * Deletes handoffs as old as the transcripts Claude Code itself deletes
+ * (`cleanupPeriodDays`, 30 by default). Every project is looked through, since a
+ * deleted worktree never comes back to do it. Each keeps its newest handoff, and
+ * a file not named like a handoff is left alone.
+ */
+const deleteOld = async ($: EngineInterface) => {
+  try {
+    const days = Number(await $.settings.read({ key: 'cleanupPeriodDays' }))
+    const oldest = Date.now() - (days > 0 ? days : 30) * DAY
+    const all = await allHandoffs($)
+    if (!(await $.fs.exists(all))) return
+
+    for (const project of await $.fs.list(all)) {
+      if (project.kind !== 'dir') continue
+      const files = (await $.fs.list(`${all}/${project.name}`))
+        .filter(f => f.kind === 'file' && HANDOFF_NAME.test(f.name))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      for (const file of files.slice(1)) {
+        if (file.mtimeMs < oldest) await $.fs.remove(`${all}/${project.name}/${file.name}`)
+      }
+    }
+  } catch {
+    // Housekeeping only: the next handoff tries again.
+  }
 }
 
 /** SKILL.md holds the one copy of the template. */
@@ -210,6 +244,7 @@ ${latestRows(messages)}`,
   const text = await $.session.redact(reply.text.slice(start))
   const path = `${await handoffFolder($, root)}/${now}-auto.md`
   await $.fs.write(path, `${text}\n`)
+  await deleteOld($)
 
   return { path, text }
 }
@@ -316,6 +351,7 @@ export const register: Register = on => {
     // Written by the model: hand it the exact list, which it may have lost sight of.
     const ran = await next(e)
     if (args.startsWith('resume')) return ran
+    await deleteOld($)
     const work = await runningWork($)
     if (!work) return ran
 

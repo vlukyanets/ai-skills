@@ -5,6 +5,9 @@ const SUMMARY = [{ role: 'user', text: 'engine summary', toolUses: [] }]
 const PRESENT = { isFullscreen: false, columns: 80 }
 
 let agents: any[] = []
+let folders: Record<string, any[]> = {}
+let removed: string[] = []
+let days: unknown
 let results: Record<string, any> = {}
 const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' }) => {
   const files: Record<string, string> = {}
@@ -24,6 +27,14 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
   on('fs.read', () => ({ value: '```markdown\n# Handoff: t\n```' }))
   on('fs.write', (_: any, e: any) => {
     files[e.path] = String(e.content ?? e.text ?? e.data ?? '')
+    return { value: undefined }
+  })
+  removed = []
+  on('settings.read', () => ({ value: days === undefined ? {} : { cleanupPeriodDays: days } }))
+  on('fs.exists', () => ({ value: true }))
+  on('fs.list', (_: any, e: any) => ({ value: folders[e.path] ?? [] }))
+  on('fs.remove', (_: any, e: any) => {
+    removed.push(e.path)
     return { value: undefined }
   })
   on('agent.list', () => ({ value: agents }))
@@ -202,4 +213,51 @@ test('a plain /handoff gets the list, resume does not', async ($, on) => {
   await shell($, 'b1')
   expect((await run($, 'finish it')).context.join()).toMatch(/shell `b1`/)
   expect((await run($, 'resume')).context).toBe(undefined)
+})
+
+const file = (name: string, age: number) =>
+  ({ name, kind: 'file', size: 1, mtimeMs: Date.now() - age * 24 * 60 * 60 * 1000, isLink: false })
+const dir = (name: string) => ({ name, kind: 'dir', size: 0, mtimeMs: 0, isLink: false })
+const stored = () => ({
+  '/h/.claude/handoffs': [dir('-w-app'), dir('-w-gone'), file('2020-01-01-1000-loose.md', 90)],
+  '/h/.claude/handoffs/-w-app': [
+    file('2026-01-01-1000-old.md', 40),
+    file('2026-01-02-100000-auto.md', 31),
+    file('notes.md', 90),
+    file('2026-02-01-1000-recent.md', 10),
+  ],
+  '/h/.claude/handoffs/-w-gone': [file('2025-01-01-1000-a.md', 90), file('2025-01-02-1000-b.md', 80)],
+})
+
+test('old handoffs go, the newest of each project and other files stay', async ($, on) => {
+  engine(on, good)
+  folders = stored()
+  days = undefined
+  await run($, '')
+  expect(removed.sort()).toEqual([
+    '/h/.claude/handoffs/-w-app/2026-01-01-1000-old.md',
+    '/h/.claude/handoffs/-w-app/2026-01-02-100000-auto.md',
+    '/h/.claude/handoffs/-w-gone/2025-01-01-1000-a.md',
+  ])
+  folders = {}
+})
+
+test('cleanupPeriodDays sets the age, and an auto handoff cleans up too', async ($, on) => {
+  engine(on, good)
+  folders = stored()
+  days = 35
+  await run($, 'auto')
+  expect(removed).toEqual([])
+  await compact($, 'auto')
+  expect(removed.length).toBe(2)
+  folders = {}
+  days = undefined
+})
+
+test('resume deletes nothing', async ($, on) => {
+  engine(on, good)
+  folders = stored()
+  await run($, 'resume')
+  expect(removed).toEqual([])
+  folders = {}
 })
