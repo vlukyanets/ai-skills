@@ -22,15 +22,25 @@ Arguments: `$ARGUMENTS`
 
 ### 1. Reach a safe stopping point
 
-Finish or back out of a half-made edit, then stop: start no new work. Leave commits, stashes and running processes as they are, and record them.
+Finish or back out of a half-made edit, then stop: start no new work. Leave commits and stashes as they are, and record them.
 
-### 2. Check the current state
+### 2. Settle running work
 
-Run what applies: `git status --short`, `git diff --stat`, `git log --oneline -5`, `git rev-parse --abbrev-ref HEAD`, `date +%Y-%m-%d-%H%M`. Also list anything this session left running: dev servers, background tasks, subagents, sessions, PRs.
+Find everything this session still has going. A "Running work" note after this command, if there is one, is the complete list of subagents, background commands, monitors and workflows; without it, use your own knowledge and ListAgents. Add dev servers started some other way, scheduled tasks (CronList) and sessions you started. For each:
+
+- **Its result is needed and it should end within about 5 minutes** (most subagents, builds, tests): wait for it, and record the result instead of the task.
+- **It is meant to keep going** (dev server, watcher), or its result is not needed: leave it running and record it.
+- **Its result is needed but it will take longer**: ask the user whether to wait or hand off now.
+
+Stop nothing unless the user says so. What you leave running still belongs to this Claude Code process: it ends when the process does, and in the desktop app its finish notices come here, not to the new session. So record a way to check on it without notices: output file, port, PID.
+
+### 3. Check the current state
+
+Run what applies: `git status --short`, `git diff --stat`, `git log --oneline -5`, `git rev-parse --abbrev-ref HEAD`, `date +%Y-%m-%d-%H%M`. Also note open PRs.
 
 Take test results from output you actually saw. Everything else is unverified, and the file says so.
 
-### 3. Write the file
+### 4. Write the file
 
 Path: `<handoff folder>/<YYYY-MM-DD-HHMM>-<topic>.md`. Create it with the Write tool, which makes the folder too; a shell heredoc triggers an extra permission prompt.
 
@@ -43,7 +53,8 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 
 > **New session, start here.** Read this whole file. Compare "State" with
 > `git status` and `git log`; if they differ, trust the repo and tell the user
-> what changed. Then say in 2-3 lines where things stand, and start on the first
+> what changed. Check each entry under "Running work" before you start anything
+> it covers: finished, still going, or lost. Then say in 2-3 lines where things stand, and start on the first
 > next step not marked WAIT. If a detail is missing, search the old transcript
 > (grep it, it is large) before asking the user. Talk to the user in the language
 > given below, from your first message.
@@ -68,7 +79,14 @@ each marked "(inferred)".>
 - Uncommitted: <files, or None>
 - Verified: <command and the result seen>
 - Not verified: <what has never been run or checked>
-- Still running: <processes, ports, tasks, PRs>
+- Open PRs: <links, or None>
+
+## Running work
+<One entry for each background command, monitor, subagent, workflow, scheduled
+task, session or server still going, or None:>
+- <what it is, and why it was started>: id <id>, output <path>, check with
+  <file, port or PID>. When it ends: <what to do with the result>. If it was
+  lost: <start again with this command | ask the user first>
 
 ## Decisions and dead ends
 - <Decision>: <why>
@@ -90,19 +108,25 @@ code or README makes plain.>
 
 Secrets (tokens, passwords, keys): write what the secret is for and that the user has it, never its value.
 
-### 4. Reread it as the next session
+### 5. Reread it as the next session
 
 Ask: could I do step 1 from this file alone, without breaking an instruction? Fix what is missing.
 
-### 5. Switch
+### 6. Switch
 
 - **A `start_session` tool exists** (Claude desktop app; it may be deferred, so look with ToolSearch): typing /handoff is the user's request to start the session, so start it now with `initiation: "user_asked"`, `context: "fresh"`, `use_worktree: false`. The prompt is `Read <absolute path> and continue the work it describes.`, written in the user's language. The background is the Goal in a sentence or two. If the call is refused, use the next option.
 - **Otherwise**: only the user can clear or open a session. Tell them to type `/clear`, then `/handoff resume <file name>`.
 
-End with the file path, the first next step, anything not verified, and, if there are any, the secrets they must supply again. Then make no more edits here: the new session owns these files now.
+End with the file path, the first next step, anything not verified, and, if there are any, the secrets they must supply again. If work was left running, say that it stops when this Claude Code process ends, so in the desktop app this session should stay open until then.
+
+Then make no more edits here: the new session owns these files now. If a finish notice still arrives here, pass the result to the new session with SendMessage if you started it, or else add it to the handoff file under Running work.
 
 ## Resume
 
 1. With a file argument, use that file (an absolute path as given; a bare name is in the handoff folder, or else in another project's folder beside it, such as a deleted worktree's). Without one, list the handoff folder and take the newest by name. If the newest few cover different topics, ask which. If there are none, say so and stop.
 2. Read it in full and follow its "New session, start here" block.
-3. Leave the file in place; the user decides when to delete it.
+3. Before the first next step, check every entry under Running work, using the file, port or PID it names and ListAgents:
+   - **Finished**: read the result and use it as the entry says. A subagent's output file is its whole transcript, so read only the end.
+   - **Still going**: do not start a second one. You may get no notice when it ends, so check again when you need the result.
+   - **Lost** (its process is gone and the output has no proper end): start it again only if the entry says so. Otherwise tell the user and ask.
+4. Leave the file in place; the user decides when to delete it.

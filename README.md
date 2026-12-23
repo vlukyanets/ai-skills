@@ -29,6 +29,16 @@ Edits to `SKILL.md` take effect right away. Start a new session after changing a
 
 Handoffs are saved in `~/.claude/handoffs/<project>/`, outside the project, where `<project>` is its path with `-` for `/` (`/home/ann/shop` becomes `-home-ann-shop`). They are never deleted automatically. Claude Code protects `~/.claude`, so `/handoff` may ask you to approve the write; auto mode below does not ask. In the desktop app the new session starts by itself. In a terminal, type `/clear`, then `/handoff resume`.
 
+### Work still running
+
+Subagents, background commands, monitors and workflows keep running through a handoff.
+
+- `/handoff` first waits for short ones whose result is needed, and leaves servers and long ones running. It never stops anything by itself.
+- `/handoff auto` waits for nothing. After the context is cleared, Claude gets the exact list from Claude Code, so it does not start them twice.
+- `/handoff resume` checks each one first: finished, still going, or lost.
+
+They all end when the Claude Code process they were started in ends. In the desktop app, keep the old session open until they are done.
+
 ### Auto mode
 
 `/handoff auto` applies to the current conversation only, and stays on if you resume it. When the context fills up, Claude:

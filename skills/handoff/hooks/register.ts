@@ -1,6 +1,7 @@
+import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
-import type { AutoMode } from '../types'
+import type { AutoMode, RunningTask } from '../types'
 
 // `/handoff auto` turns this on for one conversation. While it is on, an
 // automatic compaction becomes a handoff: the model writes the handoff file,
@@ -8,6 +9,24 @@ import type { AutoMode } from '../types'
 // including a typed /compact, stays the engine's own.
 const AUTO = { plugin: 'handoff', key: 'auto' } as const
 const STATUS = 'handoff: auto'
+
+// Kept for this process only: background work ends with it.
+const running = atom({ plugin: 'handoff', key: 'running' } as const, [] as readonly RunningTask[])
+/** Bookkeeping only: a failure here must never fail the tool call it follows. */
+const track = async (
+  $: EngineInterface,
+  change: (tasks: readonly RunningTask[]) => readonly RunningTask[],
+) => {
+  try {
+    await update($, running, change)
+  } catch {
+    // The next end of turn sets the list right.
+  }
+}
+const started = ($: EngineInterface, task: RunningTask) =>
+  track($, tasks => [...tasks.filter(t => t.id !== task.id), task])
+const ended = ($: EngineInterface, ids: readonly string[]) =>
+  track($, tasks => tasks.filter(t => !ids.includes(t.id)))
 
 const cut = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max)}\n[cut]` : text
@@ -30,6 +49,36 @@ const latestRows = (messages: readonly SessionMessage[]) =>
     })
     .join('\n\n')
     .slice(-16000)
+
+/**
+ * What is running now, one line each, or undefined when that cannot be told.
+ * The engine lists this after its own compaction, but not after one a mod answers.
+ */
+const runningWork = async ($: EngineInterface) => {
+  try {
+    const agents = (await $.agent.list()).filter(
+      a => !a.parentId && ['pending', 'running', 'waiting', 'idle'].includes(a.status),
+    )
+    const tasks = await read($, running)
+
+    return [
+      ...agents.map(
+        a => `- ${a.kind === 'in_process_teammate' ? 'teammate' : 'subagent'} \`${a.name ?? a.id}\` (${a.type}, ${a.status}): ${a.description}`,
+      ),
+      ...tasks.map(t =>
+        [
+          `- ${t.type} \`${t.id}\`: ${t.description}`,
+          t.command && t.command !== t.description && `command: ${cut(t.command, 500)}`,
+          t.output && `output: ${t.output}`,
+        ]
+          .filter(Boolean)
+          .join('; '),
+      ),
+    ]
+  } catch {
+    return undefined
+  }
+}
 
 const RESTART = 'The context was full, so it was cleared.'
 
@@ -126,11 +175,12 @@ const template = async ($: EngineInterface) => {
 const writeHandoff = async ($: EngineInterface, messages: readonly SessionMessage[], keepsResults: boolean) => {
   const root = await $.session.root()
   const now = stamp(new Date())
-  const [shape, status, log, branch] = await Promise.all([
+  const [shape, status, log, branch, work] = await Promise.all([
     template($),
     git($, root, 'status', '--short'),
     git($, root, 'log', '--oneline', '-5'),
     git($, root, 'rev-parse', '--abbrev-ref', 'HEAD'),
+    runningWork($),
   ])
 
   const reply = await $.model.fork({
@@ -140,12 +190,12 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 
 ${shape}
 
-Facts for the State section:
+Facts for the State and Running work sections:
 - Written: ${now}; directory: ${root}; branch: ${branch}
 - git status --short:
 ${cut(status, 3000)}
 - git log --oneline -5:
-${log}
+${log}${work ? `\n- Running now, the complete list; add why each was started and what to do with its result:\n${work.join('\n') || 'nothing'}` : ''}
 
 The newest messages follow. Some may be missing from the conversation above, so include what they change.
 
@@ -165,6 +215,81 @@ ${latestRows(messages)}`,
 }
 
 export const register: Register = on => {
+  // Follows the main conversation's background work, whether auto mode is on or not.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    const result = ran.isError ? undefined : ran.result
+    if (!e.agentId && result?.backgroundTaskId) {
+      await started($, {
+        id: result.backgroundTaskId,
+        type: 'shell',
+        description: e.description ?? cut(e.command, 200),
+        command: e.command,
+        output: result.backgroundOutputPath,
+      })
+    }
+
+    return ran
+  })
+
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const ran = await next(e)
+    const result = ran.isError ? undefined : ran.result
+    if (!e.agentId && result?.taskId) {
+      await started($, { id: result.taskId, type: 'monitor', description: e.description ?? 'monitor' })
+    }
+
+    return ran
+  })
+
+  on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
+    const ran = await next(e)
+    const result = ran.isError ? undefined : ran.result
+    if (!e.agentId && result?.taskId) {
+      await started($, { id: result.taskId, type: 'workflow', description: result.workflowName ?? 'workflow' })
+    }
+
+    return ran
+  })
+
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const ran = await next(e)
+    const id = e.task_id ?? e.shell_id
+    if (!ran.deny && !ran.isError && id) await ended($, [id])
+
+    return ran
+  })
+
+  on('session.append', async ($, e, next) => {
+    if (!e.agentId && !['tool-result', 'response', 'compaction'].includes(e.door)) {
+      const row = JSON.stringify(e.message.content ?? '')
+      const ids = [...row.matchAll(/<task-notification>(.*?)<\/task-notification>/gs)]
+        .filter(([, note]) => /<status>(completed|failed|killed|stopped)<\/status>/.test(note ?? ''))
+        .flatMap(([, note]) => /<task-id>([^<]+)<\/task-id>/.exec(note ?? '')?.[1] ?? [])
+      if (ids.length) await ended($, ids)
+    }
+
+    return next(e)
+  })
+
+  // The end of a turn carries the engine's own list: it settles anything missed.
+  on('classic.Stop', async ($, e, next) => {
+    const now = e.background_tasks?.filter(t => t.type !== 'subagent' && t.type !== 'teammate')
+    if (now) {
+      await track($, tasks =>
+        now.map(t => ({
+          ...tasks.find(known => known.id === t.id),
+          id: t.id,
+          type: t.type,
+          description: t.description,
+          ...(t.command && { command: t.command }),
+        })),
+      )
+    }
+
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     if ((await $.state.get(AUTO)).value) $.ui.status(STATUS)
 
@@ -188,7 +313,19 @@ export const register: Register = on => {
       return { text: 'Auto handoff is off. The context will be compacted as usual.' }
     }
 
-    return next(e)
+    // Written by the model: hand it the exact list, which it may have lost sight of.
+    const ran = await next(e)
+    if (args.startsWith('resume')) return ran
+    const work = await runningWork($)
+    if (!work) return ran
+
+    return {
+      ...ran,
+      context: [
+        ...(ran.context ?? []),
+        `Running work, the complete list from Claude Code for step 2 of /handoff:\n${work.join('\n') || 'nothing is running'}`,
+      ],
+    }
   })
 
   on('session.compact', async ($, e, next) => {
@@ -201,6 +338,7 @@ export const register: Register = on => {
       const kept = unanswered(e.messages)
       const keepsResults = kept.some(m => m.toolResults?.length)
       const { path, text } = await writeHandoff($, e.messages, keepsResults)
+      const work = await runningWork($)
       const prompts = latestPrompts(e.messages.slice(0, e.messages.length - kept.length))
       $.ui.toast(`Context cleared. Continuing from ${path}`)
 
@@ -217,6 +355,7 @@ The user's newest messages, word for word, oldest first:
 
 ${prompts.map(p => `<message>\n${p}\n</message>`).join('\n')}
 
+${work?.length ? `Still running, listed by Claude Code just now, so trust it over the file:\n${work.join('\n')}\nThey ran on through the restart. You are notified when each one ends; for one that ended just now, the notice follows. Do not start any of them again.\n` : work ? 'No background work is running now, whatever the file says.\n' : ''}
 Follow "New session, start here", then carry on without asking whether to continue. Stop only at a step marked WAIT.${kept.length ? ' What comes after this message is the newest part of the conversation, kept as it was.' : ''}`,
           },
           ...kept,

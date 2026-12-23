@@ -4,12 +4,14 @@ const HANDOFF = '# Handoff: x\n\n## Goal\ng\n\n## State\ns\n\n## Next steps\n1. 
 const SUMMARY = [{ role: 'user', text: 'engine summary', toolUses: [] }]
 const PRESENT = { isFullscreen: false, columns: 80 }
 
+let agents: any[] = []
+let results: Record<string, any> = {}
 const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' }) => {
   const files: Record<string, string> = {}
-  let auto: unknown
-  on('state.get', () => ({ value: { value: auto, version: 1 } }))
+  const state: Record<string, unknown> = {}
+  on('state.get', (_: any, e: any) => ({ value: { value: state[e.key], version: 1 } }))
   on('state.set', (_: any, e: any) => {
-    auto = e.value
+    state[e.key] = e.value
     return { value: { isSet: true, version: 1 } }
   })
   on('ui.status', () => ({ value: undefined }))
@@ -24,6 +26,9 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
     files[e.path] = String(e.content ?? e.text ?? e.data ?? '')
     return { value: undefined }
   })
+  on('agent.list', () => ({ value: agents }))
+  on('tool.call', (_: any, e: any) => ({ result: results[e.tool] ?? {}, isError: false }))
+  on('session.append', (_: any, e: any, next: any) => next(e))
   on('model.fork', () => ({ value: reply }))
   on('command.run', () => ({ text: 'skill ran' }))
   on('session.compact', () => ({ messages: SUMMARY }))
@@ -123,4 +128,78 @@ test('a second handoff quotes the user, not the first restart', async ($, on) =>
   })
   expect(messages[0].text.split('The context was full').length).toBe(2)
   expect(messages[0].text).toMatch(/first ask/)
+})
+
+const note = (id: string, status: string) =>
+  `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n</task-notification>`
+const append = ($: any, door: string, text: string) =>
+  $.session.append({
+    message: { type: 'user', role: 'user', content: [{ type: 'text', text }] },
+    door,
+    origin: { kind: 'engine' },
+    uuid: 'u',
+  })
+const shell = ($: any, id: string) => {
+  results = { Bash: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: id, backgroundOutputPath: `/t/${id}.output` } }
+  return $.tool.call({ tool: 'Bash', command: `run ${id}`, description: `job ${id}` })
+}
+
+test('running work is listed after the restart, finished work is not', async ($, on) => {
+  engine(on, good)
+  agents = [
+    { id: 'a1', type: 'Explore', status: 'running', description: 'look', kind: 'local_agent' },
+    { id: 'a2', type: 'Explore', status: 'completed', description: 'old', kind: 'local_agent' },
+    { id: 'a3', type: 'Explore', status: 'running', description: 'nested', kind: 'local_agent', parentId: 'a1' },
+  ]
+  await run($, 'auto')
+  for (const id of ['b1', 'b2', 'b3']) await shell($, id)
+  await append($, 'delivery', note('b1', 'completed'))
+  await append($, 'tool-result', note('b2', 'completed'))
+  await append($, 'delivery', note('b3', 'running'))
+  const { text } = (await compact($, 'auto')).messages[0]
+  agents = []
+  expect(text).toMatch(/- subagent `a1`/)
+  expect(text.includes('`a2`')).toBe(false)
+  expect(text.includes('`a3`')).toBe(false)
+  expect(text.includes('`b1`')).toBe(false)
+  expect(text).toMatch(/- shell `b2`: job b2; command: run b2; output: \/t\/b2\.output/)
+  expect(text).toMatch(/`b3`/)
+})
+
+test('stopped work leaves the list', async ($, on) => {
+  engine(on, good)
+  await shell($, 'b1')
+  await shell($, 'b2')
+  await ($ as any).tool.call({ tool: 'TaskStop', task_id: 'b1' })
+  const list = (await run($, '')).context.join()
+  expect(list.includes('`b1`')).toBe(false)
+  expect(list).toMatch(/`b2`/)
+})
+
+test('the end of a turn corrects the list', async ($, on) => {
+  engine(on, good)
+  on('classic.Stop', () => ({}))
+  await run($, 'auto')
+  await shell($, 'b1')
+  await shell($, 'b2')
+  await ($ as any).classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [
+      { id: 'b2', type: 'shell', status: 'running', description: 'job b2', command: 'run b2' },
+      { id: 'm1', type: 'monitor', status: 'running', description: 'watch' },
+      { id: 'a1', type: 'subagent', status: 'running', description: 'look' },
+    ],
+  })
+  const { text } = (await compact($, 'auto')).messages[0]
+  expect(text.includes('`b1`')).toBe(false)
+  expect(text).toMatch(/`b2`.*output: \/t\/b2\.output/)
+  expect(text).toMatch(/- monitor `m1`: watch/)
+  expect(text.includes('`a1`')).toBe(false)
+})
+
+test('a plain /handoff gets the list, resume does not', async ($, on) => {
+  engine(on, good)
+  await shell($, 'b1')
+  expect((await run($, 'finish it')).context.join()).toMatch(/shell `b1`/)
+  expect((await run($, 'resume')).context).toBe(undefined)
 })
