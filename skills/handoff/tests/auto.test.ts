@@ -5,6 +5,7 @@ const SUMMARY = [{ role: 'user', text: 'engine summary', toolUses: [] }]
 const PRESENT = { isFullscreen: false, columns: 80 }
 
 let agents: any[] = []
+let labels: unknown[] = []
 let folders: Record<string, any[]> = {}
 let removed: string[] = []
 let days: unknown
@@ -17,7 +18,12 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
     state[e.key] = e.value
     return { value: { isSet: true, version: 1 } }
   })
-  on('ui.status', () => ({ value: undefined }))
+  labels = []
+  on('ui.status', (_: any, e: any) => {
+    labels.push(e.text)
+    return { value: undefined }
+  })
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
   on('ui.toast', () => ({ value: undefined }))
   on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('session.root', () => ({ value: '/w/app' }))
@@ -260,4 +266,20 @@ test('resume deletes nothing', async ($, on) => {
   await run($, 'resume')
   expect(removed).toEqual([])
   folders = {}
+})
+
+test('the label comes back with every turn while auto is on, and only then', async ($, on) => {
+  engine(on, good)
+  const turn = (agentId?: string) => ($ as any).turn.start({ text: 'hi', turnId: 't', ...(agentId && { agentId }) })
+  await turn()
+  expect(labels).toEqual([])
+  await run($, 'auto')
+  labels = []
+  await turn()
+  await turn('a1')
+  expect(labels).toEqual(['auto'])
+  await run($, 'auto off')
+  labels = []
+  await turn()
+  expect(labels).toEqual([])
 })

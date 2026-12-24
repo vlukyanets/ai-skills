@@ -8,7 +8,11 @@ import type { AutoMode, RunningTask } from '../types'
 // and the conversation restarts holding only that file. Everything else,
 // including a typed /compact, stays the engine's own.
 const AUTO = { plugin: 'handoff', key: 'auto' } as const
-const STATUS = 'handoff: auto'
+/** Shown after the mod's name, so together it reads "handoff auto". */
+const STATUS = 'auto'
+const showStatus = async ($: EngineInterface) => {
+  if ((await $.state.get(AUTO)).value) $.ui.status(STATUS)
+}
 
 // Kept for this process only: background work ends with it.
 const running = atom({ plugin: 'handoff', key: 'running' } as const, [] as readonly RunningTask[])
@@ -325,8 +329,21 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // A reopened conversation starts before the desktop app listens, so the label
+  // sent at the start can be missed. It is sent again when a window joins and
+  // with every turn.
   on('session.start', async ($, e, next) => {
-    if ((await $.state.get(AUTO)).value) $.ui.status(STATUS)
+    await showStatus($)
+
+    return next(e)
+  })
+  on('session.attach', async ($, e, next) => {
+    await showStatus($)
+
+    return next(e)
+  })
+  on('turn.start', async ($, e, next) => {
+    if (!e.agentId) await showStatus($)
 
     return next(e)
   })
