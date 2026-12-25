@@ -124,7 +124,9 @@ const describeHandoff = (text: string, isEarly: boolean) => {
   const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? ''
   const task = title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title
 
-  return `${isEarly ? 'Claude saved its notes and cleared the context. Just write your next message.' : 'The context was full. Claude saved its notes and is carrying on.'}${task && ` Task: ${task}`}`
+  return isEarly
+    ? `This chat was getting long, so I wrote down where we are and started fresh. Just keep writing${task && ` and we'll pick up from here: ${task}`}`
+    : `I ran out of room, so I wrote down where we are and kept going${task && `. Still on: ${task}`}`
 }
 
 // Kept for this process only: background work ends with it.
@@ -833,7 +835,7 @@ ${isEarly ? 'This happened between two turns: the last request was answered, and
       }
     } catch (error) {
       $.ui.toast(
-        `Auto handoff did not work, so the context is compacted as usual. Reason: ${error instanceof Error ? error.message : error}.`,
+        `I couldn't write my notes this time, so I'm summing up the chat the usual way instead. What went wrong: ${error instanceof Error ? error.message : error}`,
         { timeoutMs: TOAST_MS },
       )
 

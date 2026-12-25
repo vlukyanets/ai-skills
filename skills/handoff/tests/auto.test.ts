@@ -620,8 +620,8 @@ test('the message after a handoff names the task, not the file', async ($, on) =
     messages: [{ role: 'user', text: 'ask', toolUses: [] }, { role: 'assistant', text: 'done', toolUses: [] }],
   })
   expect(toasts.length).toBe(2)
-  expect(toasts[0]).toMatch(/^The context was full\. Claude saved its notes and is carrying on\. Task: fix the parser y+…$/)
-  expect(toasts[1]).toMatch(/^Claude saved its notes and cleared the context\. Just write your next message\. Task: fix the parser/)
+  expect(toasts[0]).toMatch(/^I ran out of room, so I wrote down where we are and kept going\. Still on: fix the parser y+…$/)
+  expect(toasts[1]).toMatch(/^This chat was getting long, .* Just keep writing and we'll pick up from here: fix the parser/)
   expect(toasts.join()).not.toMatch(/\.md/)
 })
 
@@ -630,6 +630,6 @@ test('a failed handoff says that the context is compacted instead', async ($, on
   await run($, 'auto')
   await compact($, 'auto')
   expect(toasts).toEqual([
-    'Auto handoff did not work, so the context is compacted as usual. Reason: no handoff written: api-error.',
+    "I couldn't write my notes this time, so I'm summing up the chat the usual way instead. What went wrong: no handoff written: api-error",
   ])
 })
