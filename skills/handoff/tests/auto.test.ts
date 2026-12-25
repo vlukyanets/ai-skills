@@ -6,6 +6,8 @@ const PRESENT = { isFullscreen: false, columns: 80 }
 
 let agents: any[] = []
 let labels: unknown[] = []
+let asked: string[] = []
+let repo: Record<string, string | null> = {}
 let contents: Record<string, string> = {}
 let missing: string[] = []
 let store: Record<string, unknown> = {}
@@ -16,6 +18,9 @@ let results: Record<string, any> = {}
 const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' }) => {
   const files: Record<string, string> = {}
   const state: Record<string, unknown> = {}
+  asked = []
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 1000, breakdown: { rawMaxTokens: 1000 } } } }))
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
   on('store.get', (_: any, e: any) => ({ value: store[e.key] }))
   on('store.set', (_: any, e: any) => {
     store[e.key] = e.value
@@ -37,7 +42,11 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
   on('session.root', () => ({ value: '/w/app' }))
   on('session.id', () => ({ value: 'sid' }))
   on('session.redact', (_: any, e: any) => ({ value: e.text }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  on('process.run', (_: any, e: any) => {
+    const answer = repo[(e.argv ?? e.command ?? e.cmd).slice(1).join(' ')]
+
+    return { value: { exitCode: answer === null ? 1 : 0, stdout: answer ?? '', stderr: '' } }
+  })
   on('fs.read', (_: any, e: any) => ({ value: contents[e.path] ?? '```markdown\n# Handoff: t\n```' }))
   on('fs.write', (_: any, e: any) => {
     files[e.path] = String(e.content ?? e.text ?? e.data ?? '')
@@ -55,7 +64,10 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
   on('tool.call', (_: any, e: any) => ({ result: results[e.tool] ?? {}, isError: false }))
   on('session.append', (_: any, e: any, next: any) => next(e))
   on('model.fork', () => ({ value: reply }))
-  on('command.run', () => ({ text: 'skill ran' }))
+  on('command.run', (_: any, e: any) => {
+    if (e.command === 'compact') asked.push(e.args)
+    return { text: 'skill ran' }
+  })
   on('session.compact', () => ({ messages: SUMMARY }))
   return files
 }
@@ -360,12 +372,163 @@ test('status tells this conversation and every conversation apart', async ($, on
   store = {}
   engine(on, good)
   const status = async () => (await run($, 'status')).text
-  expect(await status()).toMatch(/This conversation: auto handoff is off \(nothing set here.*\nEvery conversation on this computer: off\./)
+  expect(await status()).toMatch(/This conversation: auto handoff is off \(nothing set here.*\nThis project \(\/w\/app\): not set\.\nEvery conversation on this computer: off\./)
   await run($, 'auto')
-  expect(await status()).toMatch(/is on \(set here with \/handoff auto\)\.\nEvery.*: off\./)
+  expect(await status()).toMatch(/is on \(set here with \/handoff auto\)\.\nThis.*\nEvery.*: off\./)
   await run($, 'auto always')
-  expect(await status()).toMatch(/is on \(nothing set here.*\nEvery.*: on\./)
+  expect(await status()).toMatch(/is on \(nothing set here.*\nThis.*\nEvery.*: on\./)
   await run($, 'auto off')
-  expect(await status()).toMatch(/is off \(set here with \/handoff auto off\)\.\nEvery.*: on\./)
+  expect(await status()).toMatch(/is off \(set here with \/handoff auto off\)\.\nThis.*\nEvery.*: on\./)
   store = {}
+})
+
+test('done hides a project from the list until it is taken back', async ($, on) => {
+  const files = engine(on, good)
+  folders = stored()
+  const path = '/h/.claude/handoffs/-w-app/2026-02-01-1000-recent.md'
+  const original = '# Handoff: parser\n\n- Directory: /w/app, branch main\n'
+  contents = { [path]: original }
+  expect((await run($, 'done')).text).toMatch(/Marked done: parser/)
+  expect(files[path]).toMatch(/^# Handoff: parser\n\n> \*\*Done\*\* \d{4}-\d\d-\d\d\n\n- Directory/)
+  contents = { [path]: files[path] ?? '' }
+  expect((await run($, 'done')).text).toMatch(/Already marked done/)
+  const { text } = await run($, 'list')
+  expect(text.includes('parser')).toBe(false)
+  expect(text).toMatch(/Marked done and left out: 1\./)
+  expect((await run($, 'done off /w/app')).text).toMatch(/No longer marked done/)
+  expect(files[path]).toBe(original)
+  folders = {}
+  contents = {}
+})
+
+test('done as the start of a sentence is still a focus', async ($, on) => {
+  engine(on, good)
+  expect((await run($, 'done with the parser, now the tests')).text).toBe('skill ran')
+  expect((await run($, 'done')).text).toMatch(/No handoffs for \/w\/app/)
+})
+
+const NEW = 'b'.repeat(40)
+const OLD = 'a'.repeat(40)
+const resume = async ($: any, on: any, git: Record<string, string | null>, commit = `- Commit: ${OLD}\n`) => {
+  engine(on, good)
+  folders = stored()
+  contents = { '/h/.claude/handoffs/-w-app/2026-02-01-1000-recent.md': `# Handoff: p\n\n- Directory: /w/app, branch main\n${commit}` }
+  repo = { 'rev-parse HEAD': NEW, 'rev-parse --abbrev-ref HEAD': 'main', [`cat-file -t ${OLD}`]: 'commit', ...git }
+  const answer = (await run($, 'resume')).context?.join()
+  folders = {}
+  contents = {}
+  repo = {}
+  return answer
+}
+
+test('resume reports new commits and another branch', async ($, on) => {
+  const note = await resume($, on, {
+    'rev-parse --abbrev-ref HEAD': 'fix',
+    [`log --oneline -20 ${OLD}..HEAD`]: 'bbb newer work',
+    'status --short': ' M a.ts',
+  })
+  expect(note).toMatch(/Branch: CHANGED from main to fix\./)
+  expect(note).toMatch(/New since the handoff:\nbbb newer work/)
+  expect(note).toMatch(/Uncommitted now[^\n]*\n M a\.ts/)
+})
+
+test('resume reports an unchanged repository', async ($, on) => {
+  const note = await resume($, on, { 'rev-parse HEAD': OLD })
+  expect(note).toMatch(/Branch: still main\.\nCommits: none since the handoff\./)
+  expect(note).toMatch(/\(nothing\)/)
+})
+
+test('resume reports a rewritten history and a missing commit', async ($, on) => {
+  expect(await resume($, on, { [`merge-base --is-ancestor ${OLD} HEAD`]: null })).toMatch(/no longer in this branch's history/)
+})
+
+test('resume copes with a missing commit, an older handoff and no git', async ($, on) => {
+  expect(await resume($, on, { [`cat-file -t ${OLD}`]: null })).toMatch(/is not in this repository/)
+})
+
+test('resume of a handoff with no commit says so', async ($, on) => {
+  expect(await resume($, on, {}, '')).toMatch(/recorded none to compare with/)
+})
+
+test('resume outside git adds nothing', async ($, on) => {
+  expect(await resume($, on, { 'rev-parse HEAD': null })).toBe(undefined)
+})
+
+test('a project can be left out of always, and a conversation still decides for itself', async ($, on) => {
+  store = { always: true }
+  engine(on, good)
+  await run($, 'auto off project')
+  expect(store['project:/w/app']).toBe(false)
+  expect(await isHandoff($)).toBe(false)
+  expect((await run($, 'status')).text).toMatch(/is off \(nothing set here, so it follows the setting for this project\)\.\nThis project \(\/w\/app\): off\.\nEvery.*: on\./)
+  expect((await run($, 'auto always')).text).toMatch(/off, because of this project/)
+  await run($, 'auto')
+  expect(await isHandoff($)).toBe(true)
+  await run($, 'auto on project')
+  store.always = false
+  expect(await isHandoff($)).toBe(true)
+  store = {}
+})
+
+const measure = async ($: any, tokens: number) => {
+  await $.session.measure({ context: { tokens, window: 5000 }, rateLimits: [], changed: ['context'] })
+  await new Promise<void>(resolve => resolve())
+}
+
+test('between turns it hands off from 70%, once, and again only when refilled', async ($, on) => {
+  engine(on, good)
+  await measure($, 900)
+  expect(asked).toEqual([])
+  await run($, 'auto')
+  await measure($, 690)
+  expect(asked).toEqual([])
+  await measure($, 710)
+  expect(asked).toEqual(['as an auto handoff'])
+  await measure($, 400)
+  await measure($, 690)
+  expect(asked.length).toBe(1)
+  await measure($, 720)
+  expect(asked.length).toBe(2)
+  // The fixed part alone is over the limit: no handoff after every turn.
+  await measure($, 705)
+  await measure($, 715)
+  expect(asked.length).toBe(2)
+})
+
+test('the limit can be changed and switched off', async ($, on) => {
+  store = {}
+  engine(on, good)
+  await run($, 'auto')
+  expect((await run($, 'auto at 5')).text).toMatch(/from 20 to 95/)
+  await run($, 'auto at off')
+  await measure($, 950)
+  expect(asked).toEqual([])
+  expect((await run($, 'status')).text).toMatch(/never, only when the context is full/)
+  await run($, 'auto at 50%')
+  await measure($, 510)
+  expect(asked.length).toBe(1)
+  expect((await run($, 'status')).text).toMatch(/from 50% of the context/)
+  store = {}
+})
+
+test('an early handoff keeps the last answer and waits for the user', async ($, on) => {
+  engine(on, good)
+  await run($, 'auto')
+  const early = (instructions?: string) =>
+    ($ as any).session.compact({
+      trigger: 'manual',
+      ...(instructions && { instructions }),
+      messages: [
+        { role: 'user', text: 'which one?', toolUses: [] },
+        { role: 'assistant', text: 'A or B?', toolUses: [] },
+        { role: 'user', text: '<command-name>/compact</command-name>', toolUses: [] },
+      ],
+    })
+  const { messages } = await early('as an auto handoff')
+  expect(messages.length).toBe(2)
+  expect(messages[0].text).toMatch(/<message>\nwhich one\?\n<\/message>/)
+  expect(messages[0].text).toMatch(/Wait for the user's next message/)
+  expect(messages[0].text.includes('command-name')).toBe(false)
+  expect(messages[1].text).toBe('A or B?')
+  expect((await early()).messages[0].text).toBe('engine summary')
 })

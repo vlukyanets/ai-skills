@@ -1,7 +1,7 @@
 ---
 name: handoff
-description: Use when the user types /handoff to move the current work into a fresh Claude Code session instead of compacting, /handoff resume to pick up work handed off earlier, /handoff auto to hand off by itself whenever the context fills up, /handoff status to see whether that is on, or /handoff list to see the handoffs of every project.
-argument-hint: "[focus for the next session] | resume [file] | auto [off] | auto always [off] | status | list"
+description: Use when the user types /handoff to move the current work into a fresh Claude Code session instead of compacting, /handoff resume to pick up work handed off earlier, /handoff auto to hand off by itself whenever the context fills up, /handoff status to see whether that is on, /handoff list to see the handoffs of every project, or /handoff done to mark one finished.
+argument-hint: "[focus for the next session] | resume [file] | auto [off] | auto always [off] | auto on/off project | auto at <percent>/off | status | list | done [off] [folder]"
 disable-model-invocation: true
 allowed-tools: Bash(git status *), Bash(git diff *), Bash(git log *), Bash(git rev-parse *), Bash(date *), Bash(ls *), Read(~/.claude/handoffs/**)
 ---
@@ -13,8 +13,9 @@ Move this work to a fresh session through a file the user can read and correct. 
 Arguments: `$ARGUMENTS`
 
 - First word is `resume` → go to **Resume**.
-- `auto`, `auto off`, `auto always` or `auto always off` → the mod in this skill's folder answers these before you see them. If you are reading this, it is not loaded: tell the user auto mode is **not** on, and that restarting Claude Code should load it. Then stop.
+- `auto`, `auto off`, `auto always`, `auto always off`, `auto on project`, `auto off project` or `auto at ...` → the mod in this skill's folder answers these before you see them. If you are reading this, it is not loaded: tell the user auto mode is **not** on, and that restarting Claude Code should load it. Then stop.
 - `status` alone → the mod answers this too. If you are reading this, say that auto mode is not loaded, so it is off, and that restarting Claude Code should load it. Then stop.
+- `done`, alone or followed by `off` and/or a folder path → the mod answers this too. If you are reading this, put the line `> **Done** <YYYY-MM-DD>` under the title of the project's newest handoff (with `off`, remove it). Then stop.
 - `list` alone → the mod answers this too. If you are reading this, list the newest file in each folder beside the handoff folder, newest first: project directory, title, age and first next step. Then stop.
 - Anything else → go to **Write**. Non-empty arguments are what the next session should focus on: put that first under Next steps.
 
@@ -38,7 +39,7 @@ Stop nothing unless the user says so. What you leave running still belongs to th
 
 ### 3. Check the current state
 
-Run what applies: `git status --short`, `git diff --stat`, `git log --oneline -5`, `git rev-parse --abbrev-ref HEAD`, `date +%Y-%m-%d-%H%M`. Also note open PRs.
+Run what applies: `git status --short`, `git diff --stat`, `git log --oneline -5`, `git rev-parse HEAD`, `git rev-parse --abbrev-ref HEAD`, `date +%Y-%m-%d-%H%M`. Also note open PRs.
 
 Take test results from output you actually saw. Everything else is unverified, and the file says so.
 
@@ -64,6 +65,7 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 - Language: <the language the user writes in; add any different one they want for code, comments or docs>
 - Written: <date and time>
 - Directory: <absolute path>, branch <branch>
+- Commit: <full hash of HEAD, or None>
 - Old session: `${CLAUDE_SESSION_ID}`, transcript at `~/.claude/projects/*/${CLAUDE_SESSION_ID}.jsonl`
 
 ## Goal
@@ -125,8 +127,8 @@ Then make no more edits here: the new session owns these files now. If a finish 
 
 ## Resume
 
-1. With a file argument, use that file (an absolute path as given; a bare name is in the handoff folder, or else in another project's folder beside it, such as a deleted worktree's). Without one, list the handoff folder and take the newest by name. If the newest few cover different topics, ask which. If there are none, say so and stop.
-2. Read it in full and follow its "New session, start here" block.
+1. With a file argument, use that file (an absolute path as given; a bare name is in the handoff folder, or else in another project's folder beside it, such as a deleted worktree's). Without one, list the handoff folder and take the newest by name. If the newest few cover different topics, ask which. If there are none, say so and stop. If the one you would take has a `> **Done**` line under its title, that work is finished: say so and ask before going on.
+2. Read it in full and follow its "New session, start here" block. A "Repository compared with" note after this command, if there is one, has already compared the branch and commits: tell the user everything it marks CHANGED, check whether that work overlaps with the next steps, and compare its uncommitted files with the handoff's.
 3. Before the first next step, check every entry under Running work, using the file, port or PID it names and ListAgents:
    - **Finished**: read the result and use it as the entry says. A subagent's output file is its whole transcript, so read only the end.
    - **Still going**: do not start a second one. You may get no notice when it ends, so check again when you need the result.

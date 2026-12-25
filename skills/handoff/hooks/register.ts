@@ -11,12 +11,50 @@ const AUTO = { plugin: 'handoff', key: 'auto' } as const
 /** `/handoff auto always`, kept across conversations. */
 const ALWAYS = 'always'
 
-/** What was chosen in this conversation, or else for all of them. */
+/**
+ * `/handoff auto at 60`: how full the context may get, in percent, before a
+ * handoff between two turns. A full context waits for nobody and can come in the
+ * middle of a step; between turns nothing is half done.
+ */
+const EARLY = 'early'
+const EARLY_DEFAULT = 70
+const earlyAt = async ($: EngineInterface) => {
+  const at = await $.store.get(EARLY).catch(() => undefined)
+
+  return at === false ? undefined : typeof at === 'number' ? at : EARLY_DEFAULT
+}
+
+/**
+ * Marks the /compact this mod asks for. `$.session.compact` would be plainer, but
+ * it is refused in the desktop app, where a compaction is always a command.
+ */
+const EARLY_COMPACT = 'as an auto handoff'
+
+/** Worktrees share the setting of the repository they belong to. */
+const projects = new Map<string, string>()
+const projectOf = async ($: EngineInterface) => {
+  const root = await $.session.root()
+  const known = projects.get(root)
+  if (known) return known
+  const shared = await ask($, root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  const main = shared?.replace(/[\\/]\.git$/, '')
+  // A folder inside a repository is a project of its own; only a worktree is mapped.
+  const top = main && main !== shared ? await ask($, root, 'rev-parse', '--show-toplevel') : undefined
+  const project = main && top === root ? main : root
+  projects.set(root, project)
+
+  return project
+}
+const projectKey = (project: string) => `project:${project}`
+
+/** What was chosen in this conversation, or else for the project, or else for all. */
 const isAuto = async ($: EngineInterface) => {
   const here = (await $.state.get(AUTO)).value
   if (typeof here === 'boolean') return here
   try {
-    return (await $.store.get(ALWAYS)) === true
+    const project = await $.store.get(projectKey(await projectOf($)))
+
+    return typeof project === 'boolean' ? project : (await $.store.get(ALWAYS)) === true
   } catch {
     return false
   }
@@ -29,15 +67,21 @@ const describeStatus = async ($: EngineInterface) => {
     value => (value === true ? 'on' : 'off'),
     () => 'unknown, the setting could not be read',
   )
+  const early = await earlyAt($)
+  const project = await projectOf($)
+  const forProject = await $.store.get(projectKey(project)).catch(() => undefined)
+  const isSet = typeof forProject === 'boolean'
   const why =
     typeof here === 'boolean'
       ? `set here with /handoff auto${here ? '' : ' off'}`
-      : 'nothing set here, so it follows the setting for every conversation'
+      : `nothing set here, so it follows the setting for ${isSet ? 'this project' : 'every conversation'}`
 
   return [
     `This conversation: auto handoff is ${(await isAuto($)) ? 'on' : 'off'} (${why}).`,
+    `This project (${project}): ${isSet ? (forProject ? 'on' : 'off') : 'not set'}.`,
     `Every conversation on this computer: ${always}.`,
-    'Change it with /handoff auto [off] here, or /handoff auto always [off] everywhere.',
+    `Between turns it hands off ${early ? `from ${early}% of the context` : 'never, only when the context is full'}. Change that with /handoff auto at <percent>|off.`,
+    'Change it with /handoff auto [off] here, /handoff auto on|off project, or /handoff auto always [off] everywhere.',
   ].join('\n')
 }
 
@@ -137,28 +181,70 @@ const oneLine = (text: string, max: number) => {
 
 const LISTED = 20
 
+/** Written under the title by `/handoff done`. */
+const DONE = /^> \*\*Done\*\*.*\n\n?/m
+
+type HandoffFile = { path: string; mtimeMs: number }
+
+/** A project's handoffs, newest first; none when it has no folder. */
+const handoffsIn = async ($: EngineInterface, folder: string): Promise<HandoffFile[]> => {
+  if (!(await $.fs.exists(folder))) return []
+
+  return (await $.fs.list(folder))
+    .filter(f => f.kind === 'file' && HANDOFF_NAME.test(f.name))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .map(f => ({ path: `${folder}/${f.name}`, mtimeMs: f.mtimeMs }))
+}
+
+const fullPath = async ($: EngineInterface, path: string) =>
+  (path.startsWith('~') ? `${await $.env.get('HOME')}${path.slice(1)}` : path).replace(/(.)[\\/]+$/, '$1')
+
+/**
+ * Marks a project's newest handoff as finished, or takes the mark off. The list
+ * then leaves the project out until it gets a newer handoff.
+ */
+const markDone = async ($: EngineInterface, isDone: boolean, project?: string) => {
+  const root = project ? await fullPath($, project) : await $.session.root()
+  const [file] = await handoffsIn($, await handoffFolder($, root))
+  if (!file) return `No handoffs for ${root}.`
+
+  const text = await $.fs.read(file.path)
+  const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1] ?? file.path
+  if (DONE.test(text) === isDone) return `Already ${isDone ? 'marked done' : 'not marked done'}: ${title}`
+  const mark = `> **Done** ${stamp(new Date()).slice(0, 10)}\n\n`
+  await $.fs.write(
+    file.path,
+    isDone ? (/^# .*\n+/.test(text) ? text.replace(/^# .*\n+/, head => `${head.trimEnd()}\n\n${mark}`) : mark + text) : text.replace(DONE, ''),
+  )
+
+  return isDone
+    ? `Marked done: ${title}\n/handoff list leaves this project out until its next handoff. Undo with /handoff done off${project ? ` ${project}` : ''}.`
+    : `No longer marked done: ${title}`
+}
+
 /** The newest handoff of each project, newest first, read from the template's own headings. */
 const listHandoffs = async ($: EngineInterface) => {
   const all = await allHandoffs($)
   const none = 'No handoffs yet. /handoff writes one.'
   if (!(await $.fs.exists(all))) return none
 
-  const newest: { path: string; mtimeMs: number; folder: string }[] = []
+  const newest: { path: string; mtimeMs: number; folder: string; text: string }[] = []
+  let finished = 0
   for (const project of await $.fs.list(all)) {
     if (project.kind !== 'dir') continue
-    const [file] = (await $.fs.list(`${all}/${project.name}`))
-      .filter(f => f.kind === 'file' && HANDOFF_NAME.test(f.name))
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    if (file) newest.push({ path: `${all}/${project.name}/${file.name}`, mtimeMs: file.mtimeMs, folder: project.name })
+    const [file] = await handoffsIn($, `${all}/${project.name}`)
+    if (!file) continue
+    const text = await $.fs.read(file.path).catch(() => '')
+    if (DONE.test(text)) finished++
+    else newest.push({ ...file, folder: project.name, text })
   }
-  if (!newest.length) return none
+  if (!newest.length) return finished ? `Nothing open: the newest handoff of every project (${finished}) is marked done.` : none
   newest.sort((a, b) => b.mtimeMs - a.mtimeMs)
 
   const home = await $.env.get('HOME')
   const short = (path: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
   const entries = await Promise.all(
-    newest.slice(0, LISTED).map(async ({ path, mtimeMs, folder }, i) => {
-      const text = await $.fs.read(path).catch(() => '')
+    newest.slice(0, LISTED).map(async ({ path, mtimeMs, folder, text }, i) => {
       const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1] ?? '(no title)'
       const written = /^- Directory:\s*`?(\/.*?|[A-Za-z]:.*?)`?(?:,\s|\s\(|\s*$)/m.exec(text)?.[1]
       const directory = written && rootOf(written, folder)
@@ -179,9 +265,11 @@ const listHandoffs = async ($: EngineInterface) => {
   const rest = newest.length - entries.length
 
   return [
-    'The newest handoff of each project. Some may be finished, or still going in another chat.',
+    'The newest handoff of each project. Some may still be going in another chat.',
     ...entries,
     ...(rest > 0 ? [`and ${rest} older`] : []),
+    ...(finished ? [`Marked done and left out: ${finished}.`] : []),
+    'When one is finished, type /handoff done in its folder, or /handoff done <folder> from anywhere.',
     'To continue one, open Claude Code in its folder and type /handoff resume. If the folder is deleted, type /handoff resume with the full path of the file.',
   ].join('\n\n')
 }
@@ -232,6 +320,8 @@ const unanswered = (messages: readonly SessionMessage[]): readonly SessionMessag
 const latestPrompts = (messages: readonly SessionMessage[]) =>
   messages
     .filter(m => m.role === 'user' && !m.toolResults?.length && m.text.trim())
+    // Rows a command leaves behind, such as the /compact of an early handoff.
+    .filter(m => !/^\s*<(local-command-|command-name>\/(compact|handoff)\b)/.test(m.text))
     .flatMap(m =>
       // An earlier restart is not the user's words, but it quotes them.
       m.text.startsWith(RESTART)
@@ -313,6 +403,62 @@ const deleteOld = async ($: EngineInterface) => {
   }
 }
 
+/** What git answers, or undefined when it fails. */
+const ask = async ($: EngineInterface, cwd: string, ...args: string[]) => {
+  try {
+    const ran = await $.process.run(['git', ...args], { cwd })
+
+    return ran.exitCode === 0 ? ran.stdout.trimEnd() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** How the repository differs from what the handoff being resumed recorded. */
+const changesSince = async ($: EngineInterface, name: string) => {
+  try {
+    const root = await $.session.root()
+    const folder = await handoffFolder($, root)
+    const path = !name
+      ? (await handoffsIn($, folder))[0]?.path
+      : /^([~/]|[A-Za-z]:)/.test(name)
+        ? await fullPath($, name)
+        : `${folder}/${name}`
+    if (!path || !(await $.fs.exists(path))) return undefined
+    const text = await $.fs.read(path)
+    const head = await ask($, root, 'rev-parse', 'HEAD')
+    if (!head) return undefined
+
+    const lines: string[] = []
+    const oldBranch = /^- Directory:.*\bbranch `?([^\s`,;)]+)/m.exec(text)?.[1]
+    const branch = await ask($, root, 'rev-parse', '--abbrev-ref', 'HEAD')
+    if (oldBranch && branch) {
+      lines.push(oldBranch === branch ? `Branch: still ${branch}.` : `Branch: CHANGED from ${oldBranch} to ${branch}.`)
+    }
+
+    const commit = /^- Commit:\s*`?([0-9a-f]{7,64})\b/m.exec(text)?.[1]
+    if (!commit) lines.push('Commits: the handoff recorded none to compare with; compare its text with the log.')
+    else if (!(await ask($, root, 'cat-file', '-t', commit))) {
+      lines.push(`Commits: CHANGED. The recorded commit ${commit.slice(0, 10)} is not in this repository.`)
+    } else if (head.startsWith(commit)) lines.push('Commits: none since the handoff.')
+    else {
+      const isAhead = (await ask($, root, 'merge-base', '--is-ancestor', commit, 'HEAD')) !== undefined
+      const log = (await ask($, root, 'log', '--oneline', '-20', `${commit}..HEAD`)) || '(none)'
+      lines.push(
+        isAhead
+          ? `Commits: CHANGED. New since the handoff:\n${log}`
+          : `Commits: CHANGED. The recorded commit ${commit.slice(0, 10)} is no longer in this branch's history (reset, rebase, or another branch). Only here:\n${log}`,
+      )
+    }
+    const status = await ask($, root, 'status', '--short')
+    if (status !== undefined) lines.push(`Uncommitted now, to compare with the handoff's list:\n${cut(status, 3000) || '(nothing)'}`)
+
+    return `Repository compared with ${path} by Claude Code:\n${lines.join('\n')}`
+  } catch {
+    return undefined
+  }
+}
+
 /** SKILL.md holds the one copy of the template. */
 const template = async ($: EngineInterface) => {
   const skill = await $.fs.read(`${$.plugin.root}/SKILL.md`)
@@ -325,12 +471,13 @@ const template = async ($: EngineInterface) => {
 const writeHandoff = async ($: EngineInterface, messages: readonly SessionMessage[], keepsResults: boolean) => {
   const root = await $.session.root()
   const now = stamp(new Date())
-  const [shape, status, log, branch, work] = await Promise.all([
+  const [shape, status, log, branch, work, commit] = await Promise.all([
     template($),
     git($, root, 'status', '--short'),
     git($, root, 'log', '--oneline', '-5'),
     git($, root, 'rev-parse', '--abbrev-ref', 'HEAD'),
     runningWork($),
+    ask($, root, 'rev-parse', 'HEAD'),
   ])
 
   const reply = await $.model.fork({
@@ -341,7 +488,7 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 ${shape}
 
 Facts for the State and Running work sections:
-- Written: ${now}; directory: ${root}; branch: ${branch}
+- Written: ${now}; directory: ${root}; branch: ${branch}; commit: ${commit ?? 'None'}
 - git status --short:
 ${cut(status, 3000)}
 - git log --oneline -5:
@@ -357,7 +504,8 @@ ${latestRows(messages)}`,
   const isWhole = ['## Goal', '## State', '## Next steps'].every(h => reply.text.includes(h))
   if (start < 0 || !isWhole) throw new Error('the handoff was incomplete')
 
-  const text = await $.session.redact(reply.text.slice(start))
+  // The next resume compares with this one, so it is not left to the model.
+  const text = (await $.session.redact(reply.text.slice(start))).replace(/^- Commit:.*$/m, `- Commit: ${commit ?? 'None'}`)
   const path = `${await handoffFolder($, root)}/${now}-auto.md`
   await $.fs.write(path, `${text}\n`)
   await deleteOld($)
@@ -476,13 +624,34 @@ export const register: Register = on => {
 
       return { text: 'Auto handoff is off for this conversation. The context will be compacted as usual.' }
     }
+    const at = /^auto at (?:(\d{1,3})\s*%?|(off))$/.exec(args)
+    if (at) {
+      const percent = Number(at[1])
+      if (!at[2] && (percent < 20 || percent > 95)) return { text: 'Give a percentage from 20 to 95, or off.' }
+      await $.store.set(EARLY, at[2] ? false : percent)
+
+      return {
+        text: `${at[2] ? 'Auto handoff now waits until the context is full' : `Auto handoff now happens between turns once the context is ${percent}% full`}, in every conversation where it is on. In this one it is ${(await isAuto($)) ? 'on' : 'off'}.`,
+      }
+    }
+    const forProject = /^auto (on|off) project$/.exec(args)?.[1]
+    if (forProject) {
+      const project = await projectOf($)
+      await $.store.set(projectKey(project), forProject === 'on')
+      await $.state.set(AUTO, null, { lasts: 'transcript' })
+      await showStatus($)
+
+      return {
+        text: `Auto handoff is ${forProject} for the project ${project}, this conversation included, whatever /handoff auto always says. /handoff auto [off] still decides for a single conversation.`,
+      }
+    }
     if (args === 'auto always' || args === 'auto always on') {
       await $.store.set(ALWAYS, true)
       await $.state.set(AUTO, null, { lasts: 'transcript' })
       await showStatus($)
 
       return {
-        text: 'Auto handoff is on for every conversation, this one included, except those where you typed /handoff auto off. Turn it off with /handoff auto always off.',
+        text: `Auto handoff is on for every conversation, except where you typed /handoff auto off or /handoff auto off project. In this one it is ${(await isAuto($)) ? 'on' : 'off, because of this project'}. Turn it off with /handoff auto always off.`,
       }
     }
     if (args === 'auto always off') {
@@ -490,11 +659,20 @@ export const register: Register = on => {
       await showStatus($)
 
       return {
-        text: `Auto handoff is no longer on for every conversation, only where you typed /handoff auto. In this one it is ${(await isAuto($)) ? 'still on; turn it off with /handoff auto off' : 'off'}.`,
+        text: `Auto handoff is no longer on for every conversation, only where you turned it on for a conversation or a project. In this one it is ${(await isAuto($)) ? 'still on; turn it off with /handoff auto off' : 'off'}.`,
       }
     }
 
     if (args === 'status') return { text: await describeStatus($) }
+    // Only these forms: "/handoff done with the parser, now the tests" is a focus.
+    const done = /^done(\s+off)?(?:\s+([~/].*|[a-z]:[\\/].*))?$/i.exec(e.args.trim())
+    if (done) {
+      try {
+        return { text: await markDone($, !done[1], done[2]) }
+      } catch (error) {
+        return { text: `Could not mark the handoff: ${error instanceof Error ? error.message : error}` }
+      }
+    }
     if (args === 'list') {
       try {
         return { text: await listHandoffs($) }
@@ -505,7 +683,11 @@ export const register: Register = on => {
 
     // Written by the model: hand it the exact list, which it may have lost sight of.
     const ran = await next(e)
-    if (args.startsWith('resume')) return ran
+    if (/^resume(\s|$)/.test(args)) {
+      const changes = await changesSince($, e.args.trim().slice('resume'.length).trim())
+
+      return changes ? { ...ran, context: [...(ran.context ?? []), changes] } : ran
+    }
     await deleteOld($)
     const work = await runningWork($)
     if (!work) return ran
@@ -519,18 +701,52 @@ export const register: Register = on => {
     }
   })
 
+  // Raised after each turn of the main conversation.
+  let floor = 0
+  let isAsked = false
+  on('session.measure', async ($, e, next) => {
+    const tokens = e.context.tokens
+    try {
+      if (tokens && !isAsked && (await isAuto($))) {
+        const at = await earlyAt($)
+        // Counted against the window the engine compacts at, which can be smaller than the model's.
+        const window = at && (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.rawMaxTokens
+        // After a handoff, wait until a good part has filled again: the fixed part alone may be over a low limit.
+        if (tokens < floor) floor = tokens
+        const isRefilled = !floor || (window && tokens >= floor + window * 0.15)
+        if (at && window && tokens >= (window * at) / 100 && isRefilled) {
+          isAsked = true
+          floor = tokens
+          $.command
+            .run({ command: 'compact', args: EARLY_COMPACT })
+            .catch(() => undefined)
+            .then(() => {
+              isAsked = false
+            })
+        }
+      }
+    } catch {
+      // The full context still hands off.
+    }
+
+    return next(e)
+  })
+
   on('session.compact', async ($, e, next) => {
     if (e.agentId || !(await isAuto($))) return next(e)
     // A summary computed ahead would only be thrown away.
     if (e.trigger === 'precompute') return { skip: 'auto handoff is on' }
-    if (e.trigger !== 'auto') return next(e)
+    const isEarly = e.trigger === 'manual' && e.instructions?.trim() === EARLY_COMPACT
+    if (e.trigger !== 'auto' && !isEarly) return next(e)
 
     try {
-      const kept = unanswered(e.messages)
+      // Between turns, the user's next message may well answer the last thing said.
+      const answer = isEarly ? e.messages.findLast(m => m.role === 'assistant') : undefined
+      const kept = isEarly ? (answer?.text.trim() && !answer.toolUses.length ? [answer] : []) : unanswered(e.messages)
       const keepsResults = kept.some(m => m.toolResults?.length)
       const { path, text } = await writeHandoff($, e.messages, keepsResults)
       const work = await runningWork($)
-      const prompts = latestPrompts(e.messages.slice(0, e.messages.length - kept.length))
+      const prompts = latestPrompts(isEarly ? e.messages : e.messages.slice(0, e.messages.length - kept.length))
       $.ui.toast(`Context cleared. Continuing from ${path}`)
 
       return {
@@ -547,7 +763,7 @@ The user's newest messages, word for word, oldest first:
 ${prompts.map(p => `<message>\n${p}\n</message>`).join('\n')}
 
 ${work?.length ? `Still running, listed by Claude Code just now, so trust it over the file:\n${work.join('\n')}\nThey ran on through the restart. You are notified when each one ends; for one that ended just now, the notice follows. Do not start any of them again.\n` : work ? 'No background work is running now, whatever the file says.\n' : ''}
-Follow "New session, start here", then carry on without asking whether to continue. Stop only at a step marked WAIT.${kept.length ? ' What comes after this message is the newest part of the conversation, kept as it was.' : ''}`,
+${isEarly ? 'This happened between two turns: the last request was answered, and nothing is in progress. Wait for the user\'s next message and do what it says, using the file. Start a next step only if they ask for it.' : 'Follow "New session, start here", then carry on without asking whether to continue. Stop only at a step marked WAIT.'}${isEarly ? (kept.length ? ' Your last answer follows, kept as it was.' : '') : kept.length ? ' What comes after this message is the newest part of the conversation, kept as it was.' : ''}`,
           },
           ...kept,
         ],
