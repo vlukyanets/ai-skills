@@ -6,6 +6,8 @@ const PRESENT = { isFullscreen: false, columns: 80 }
 
 let agents: any[] = []
 let labels: unknown[] = []
+let contents: Record<string, string> = {}
+let missing: string[] = []
 let store: Record<string, unknown> = {}
 let folders: Record<string, any[]> = {}
 let removed: string[] = []
@@ -36,14 +38,14 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
   on('session.id', () => ({ value: 'sid' }))
   on('session.redact', (_: any, e: any) => ({ value: e.text }))
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
-  on('fs.read', () => ({ value: '```markdown\n# Handoff: t\n```' }))
+  on('fs.read', (_: any, e: any) => ({ value: contents[e.path] ?? '```markdown\n# Handoff: t\n```' }))
   on('fs.write', (_: any, e: any) => {
     files[e.path] = String(e.content ?? e.text ?? e.data ?? '')
     return { value: undefined }
   })
   removed = []
   on('settings.read', () => ({ value: days === undefined ? {} : { cleanupPeriodDays: days } }))
-  on('fs.exists', () => ({ value: true }))
+  on('fs.exists', (_: any, e: any) => ({ value: !missing.includes(e.path) }))
   on('fs.list', (_: any, e: any) => ({ value: folders[e.path] ?? [] }))
   on('fs.remove', (_: any, e: any) => {
     removed.push(e.path)
@@ -322,4 +324,34 @@ test('always off keeps a conversation that was turned on by itself', async ($, o
   expect((await run($, 'auto always off')).text).toMatch(/still on/)
   expect(await isHandoff($)).toBe(true)
   store = {}
+})
+
+test('list shows the newest handoff of each project, newest first', async ($, on) => {
+  engine(on, good)
+  folders = stored()
+  contents = {
+    '/h/.claude/handoffs/-w-app/2026-02-01-1000-recent.md':
+      '# Handoff: parser\n\n- Directory: /w/app/src/deep, branch main\n\n## Next steps\n1. Run the\n   tests\n2. WAIT (ok): push\n\n## Open questions\nNone\n',
+    '/h/.claude/handoffs/-w-gone/2025-01-02-1000-b.md':
+      '# Handoff: old job\n\n- Directory: /w/gone (not a git repository)\n\n## Next steps\n1. WAIT (user picks a name): rename\n',
+  }
+  missing = ['/w/gone']
+  const { text } = await run($, 'list')
+  expect(text).toMatch(/1\. \/w\/app, 10 days ago\n   parser\n   Next: Run the tests\n   ~\/\.claude/)
+  expect(text).toMatch(/2\. \/w\/gone \(folder deleted\), 80 days ago\n   old job\n   Waiting for you: \(user picks a name\): rename/)
+  expect(text.includes('old.md')).toBe(false)
+  expect(removed).toEqual([])
+  folders = {}
+  contents = {}
+  missing = []
+})
+
+test('list copes with no handoffs and with files that lost their headings', async ($, on) => {
+  engine(on, good)
+  expect((await run($, 'list')).text).toMatch(/No handoffs yet/)
+  folders = stored()
+  contents = { '/h/.claude/handoffs/-w-app/2026-02-01-1000-recent.md': 'edited by hand' }
+  expect((await run($, 'list')).text).toMatch(/1\. -w-app, 10 days ago\n   \(no title\)\n   ~/)
+  folders = {}
+  contents = {}
 })

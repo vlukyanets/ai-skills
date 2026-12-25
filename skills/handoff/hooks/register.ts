@@ -102,6 +102,71 @@ const runningWork = async ($: EngineInterface) => {
   }
 }
 
+const age = (ms: number) => {
+  const minutes = Math.max(0, Math.floor((Date.now() - ms) / 60_000))
+  const [n, unit] =
+    minutes < 60 ? [minutes, 'minute'] : minutes < 48 * 60 ? [Math.floor(minutes / 60), 'hour'] : [Math.floor(minutes / 1440), 'day']
+
+  return n === 0 ? 'just now' : `${n} ${unit}${n === 1 ? '' : 's'} ago`
+}
+
+const oneLine = (text: string, max: number) => {
+  const line = text.replace(/\s+/g, ' ').trim()
+
+  return line.length > max ? `${line.slice(0, max)}…` : line
+}
+
+const LISTED = 20
+
+/** The newest handoff of each project, newest first, read from the template's own headings. */
+const listHandoffs = async ($: EngineInterface) => {
+  const all = await allHandoffs($)
+  const none = 'No handoffs yet. /handoff writes one.'
+  if (!(await $.fs.exists(all))) return none
+
+  const newest: { path: string; mtimeMs: number; folder: string }[] = []
+  for (const project of await $.fs.list(all)) {
+    if (project.kind !== 'dir') continue
+    const [file] = (await $.fs.list(`${all}/${project.name}`))
+      .filter(f => f.kind === 'file' && HANDOFF_NAME.test(f.name))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    if (file) newest.push({ path: `${all}/${project.name}/${file.name}`, mtimeMs: file.mtimeMs, folder: project.name })
+  }
+  if (!newest.length) return none
+  newest.sort((a, b) => b.mtimeMs - a.mtimeMs)
+
+  const home = await $.env.get('HOME')
+  const short = (path: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
+  const entries = await Promise.all(
+    newest.slice(0, LISTED).map(async ({ path, mtimeMs, folder }, i) => {
+      const text = await $.fs.read(path).catch(() => '')
+      const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1] ?? '(no title)'
+      const written = /^- Directory:\s*`?(\/.*?|[A-Za-z]:.*?)`?(?:,\s|\s\(|\s*$)/m.exec(text)?.[1]
+      const directory = written && rootOf(written, folder)
+      const isGone = directory ? !(await $.fs.exists(directory).catch(() => true)) : false
+      const steps = /^## Next steps\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text)?.[1] ?? ''
+      const step = /^\s*1[.)]\s+([\s\S]*?)(?=^\s*\d+[.)]\s|(?![\s\S]))/m.exec(steps)?.[1]
+
+      return [
+        `${i + 1}. ${directory ? short(directory) : folder}${isGone ? ' (folder deleted)' : ''}, ${age(mtimeMs)}`,
+        `   ${oneLine(title, 120)}`,
+        step && `   ${/^WAIT\b/.test(step) ? 'Waiting for you' : 'Next'}: ${oneLine(step.replace(/^WAIT\s*/, ''), 200)}`,
+        `   ${short(path)}`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    }),
+  )
+  const rest = newest.length - entries.length
+
+  return [
+    'The newest handoff of each project. Some may be finished, or still going in another chat.',
+    ...entries,
+    ...(rest > 0 ? [`and ${rest} older`] : []),
+    'To continue one, open Claude Code in its folder and type /handoff resume. If the folder is deleted, type /handoff resume with the full path of the file.',
+  ].join('\n\n')
+}
+
 const RESTART = 'The context was full, so it was cleared.'
 
 /**
@@ -186,8 +251,18 @@ const allHandoffs = async ($: EngineInterface) => {
 }
 
 /** The project's own folder, its path with `-` for `/`, as SKILL.md describes it. */
+const folderName = (root: string) => root.replace(/[\\/:]/g, '-')
 const handoffFolder = async ($: EngineInterface, root: string) =>
-  `${await allHandoffs($)}/${root.replace(/[\\/:]/g, '-')}`
+  `${await allHandoffs($)}/${folderName(root)}`
+
+/** The project root: work can happen, and be written down, in a directory beneath it. */
+const rootOf = (directory: string, folder: string) => {
+  for (let path = directory; path; path = path.replace(/[\\/]?[^\\/]*$/, '')) {
+    if (folderName(path) === folder) return path
+  }
+
+  return directory
+}
 
 const DAY = 24 * 60 * 60 * 1000
 const HANDOFF_NAME = /^\d{4}-\d{2}-\d{2}-\d{4}(\d{2})?-.+\.md$/
@@ -397,6 +472,14 @@ export const register: Register = on => {
 
       return {
         text: `Auto handoff is no longer on for every conversation, only where you typed /handoff auto. In this one it is ${(await isAuto($)) ? 'still on; turn it off with /handoff auto off' : 'off'}.`,
+      }
+    }
+
+    if (args === 'list') {
+      try {
+        return { text: await listHandoffs($) }
+      } catch (error) {
+        return { text: `Could not list the handoffs: ${error instanceof Error ? error.message : error}` }
       }
     }
 

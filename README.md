@@ -23,6 +23,7 @@ Edits to `SKILL.md` take effect right away. Start a new session after changing a
 /handoff finish the parser    same, with a focus for the next session
 /handoff resume               continue from the newest handoff
 /handoff resume <file>        continue from a specific one
+/handoff list                 the newest handoff of every project
 /handoff auto                 from now on, hand off instead of compacting
 /handoff auto off             back to normal compaction
 /handoff auto always          the same in every conversation
