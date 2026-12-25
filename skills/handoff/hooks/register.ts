@@ -22,6 +22,25 @@ const isAuto = async ($: EngineInterface) => {
   }
 }
 
+/** The answer to `/handoff status`. */
+const describeStatus = async ($: EngineInterface) => {
+  const here = (await $.state.get(AUTO)).value
+  const always = await $.store.get(ALWAYS).then(
+    value => (value === true ? 'on' : 'off'),
+    () => 'unknown, the setting could not be read',
+  )
+  const why =
+    typeof here === 'boolean'
+      ? `set here with /handoff auto${here ? '' : ' off'}`
+      : 'nothing set here, so it follows the setting for every conversation'
+
+  return [
+    `This conversation: auto handoff is ${(await isAuto($)) ? 'on' : 'off'} (${why}).`,
+    `Every conversation on this computer: ${always}.`,
+    'Change it with /handoff auto [off] here, or /handoff auto always [off] everywhere.',
+  ].join('\n')
+}
+
 /** Shown after the mod's name, so together it reads "handoff auto". */
 const STATUS = 'auto'
 let isShown = false
@@ -475,6 +494,7 @@ export const register: Register = on => {
       }
     }
 
+    if (args === 'status') return { text: await describeStatus($) }
     if (args === 'list') {
       try {
         return { text: await listHandoffs($) }

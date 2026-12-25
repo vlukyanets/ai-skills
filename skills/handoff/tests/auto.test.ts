@@ -355,3 +355,17 @@ test('list copes with no handoffs and with files that lost their headings', asyn
   folders = {}
   contents = {}
 })
+
+test('status tells this conversation and every conversation apart', async ($, on) => {
+  store = {}
+  engine(on, good)
+  const status = async () => (await run($, 'status')).text
+  expect(await status()).toMatch(/This conversation: auto handoff is off \(nothing set here.*\nEvery conversation on this computer: off\./)
+  await run($, 'auto')
+  expect(await status()).toMatch(/is on \(set here with \/handoff auto\)\.\nEvery.*: off\./)
+  await run($, 'auto always')
+  expect(await status()).toMatch(/is on \(nothing set here.*\nEvery.*: on\./)
+  await run($, 'auto off')
+  expect(await status()).toMatch(/is off \(set here with \/handoff auto off\)\.\nEvery.*: on\./)
+  store = {}
+})

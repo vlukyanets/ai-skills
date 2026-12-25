@@ -1,7 +1,7 @@
 ---
 name: handoff
-description: Use when the user types /handoff to move the current work into a fresh Claude Code session instead of compacting, /handoff resume to pick up work handed off earlier, /handoff auto to hand off by itself whenever the context fills up, or /handoff list to see the handoffs of every project.
-argument-hint: "[focus for the next session] | resume [file] | auto [off] | auto always [off] | list"
+description: Use when the user types /handoff to move the current work into a fresh Claude Code session instead of compacting, /handoff resume to pick up work handed off earlier, /handoff auto to hand off by itself whenever the context fills up, /handoff status to see whether that is on, or /handoff list to see the handoffs of every project.
+argument-hint: "[focus for the next session] | resume [file] | auto [off] | auto always [off] | status | list"
 disable-model-invocation: true
 allowed-tools: Bash(git status *), Bash(git diff *), Bash(git log *), Bash(git rev-parse *), Bash(date *), Bash(ls *), Read(~/.claude/handoffs/**)
 ---
@@ -14,6 +14,7 @@ Arguments: `$ARGUMENTS`
 
 - First word is `resume` → go to **Resume**.
 - `auto`, `auto off`, `auto always` or `auto always off` → the mod in this skill's folder answers these before you see them. If you are reading this, it is not loaded: tell the user auto mode is **not** on, and that restarting Claude Code should load it. Then stop.
+- `status` alone → the mod answers this too. If you are reading this, say that auto mode is not loaded, so it is off, and that restarting Claude Code should load it. Then stop.
 - `list` alone → the mod answers this too. If you are reading this, list the newest file in each folder beside the handoff folder, newest first: project directory, title, age and first next step. Then stop.
 - Anything else → go to **Write**. Non-empty arguments are what the next session should focus on: put that first under Next steps.
 
