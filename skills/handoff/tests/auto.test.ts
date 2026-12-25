@@ -548,20 +548,20 @@ test('the desktop app gets a label, and a switch in the right-click menu', async
   } as any)
   const shown = async () => [
     (await label.find({ type: 'Text', text: /Auto handoff/ }))?.text,
-    (await menu.find({ type: 'Button' }))?.text,
+    (await menu.find({ type: 'Button', key: 'auto' }))?.text,
   ]
-  expect(await shown()).toEqual(['Auto handoff: off', 'Turn auto handoff on'])
+  expect(await shown()).toEqual(['Auto handoff: off', 'Turn auto handoff on here'])
   // A button there would get a background from the app.
   expect(await label.find({ type: 'Button' })).toBeUndefined()
   await menu.press({ key: 'auto' } as any)
-  expect(await shown()).toEqual(['Auto handoff: on', 'Turn auto handoff off'])
+  expect(await shown()).toEqual(['Auto handoff: on', 'Turn auto handoff off here'])
   expect((await compact($, 'auto')).messages[0].text).toMatch(/# Handoff: x/)
   // The small label stays away.
   expect(labels.filter(Boolean)).toEqual([])
   await menu.press({ key: 'auto' } as any)
-  expect(await shown()).toEqual(['Auto handoff: off', 'Turn auto handoff on'])
+  expect(await shown()).toEqual(['Auto handoff: off', 'Turn auto handoff on here'])
   await run($, 'auto')
-  expect(await shown()).toEqual(['Auto handoff: on', 'Turn auto handoff off'])
+  expect(await shown()).toEqual(['Auto handoff: on', 'Turn auto handoff off here'])
   await label.unmount()
   await menu.unmount()
 })
@@ -573,4 +573,34 @@ test('a terminal keeps its label of its own', async ($, on) => {
   await run($, 'auto')
   expect(labels).toEqual(['auto'])
   await ui.unmount()
+})
+
+test('the menu also switches every conversation', async ($, on) => {
+  store = {}
+  engine(on, good)
+  const menu = await $.ui.mount({
+    plugin: 'handoff',
+    component: 'ContextMenu',
+    requestId: 'menu:2',
+    surface: 'desktop',
+    props: { row: { component: 'AssistantMessage', requestId: 'm1' } },
+  } as any)
+  const label = await $.ui.mount(mode('desktop'))
+  const rows = async () => [
+    (await menu.find({ type: 'Button', key: 'auto' }))?.text,
+    (await menu.find({ type: 'Button', key: 'always' }))?.text,
+  ]
+  expect(await rows()).toEqual(['Turn auto handoff on here', 'Turn auto handoff on everywhere'])
+  await menu.press({ key: 'always' } as any)
+  expect(store.always).toBe(true)
+  expect(await rows()).toEqual(['Turn auto handoff off here', 'Turn auto handoff off everywhere'])
+  // One conversation can still differ, and stays so.
+  await menu.press({ key: 'auto' } as any)
+  expect(await rows()).toEqual(['Turn auto handoff on here', 'Turn auto handoff off everywhere'])
+  await menu.press({ key: 'always' } as any)
+  expect(store.always).toBe(false)
+  expect(await rows()).toEqual(['Turn auto handoff on here', 'Turn auto handoff on everywhere'])
+  await menu.unmount()
+  await label.unmount()
+  store = {}
 })

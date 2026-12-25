@@ -105,6 +105,18 @@ const setHere = async ($: EngineInterface, isOn: boolean) => {
   await showStatus($)
 }
 
+/** What /handoff auto always [off] does. Resolves to what it says. */
+const setAlways = async ($: EngineInterface, isOn: boolean) => {
+  await $.store.set(ALWAYS, isOn)
+  if (isOn) await $.state.set(AUTO, null, { lasts: 'transcript' })
+  await showStatus($)
+  const here = await isAuto($)
+
+  return isOn
+    ? `Auto handoff is on for every conversation, except where you typed /handoff auto off or /handoff auto off project. In this one it is ${here ? 'on' : 'off, because of this project'}. Turn it off with /handoff auto always off.`
+    : `Auto handoff is no longer on for every conversation, only where you turned it on for a conversation or a project. In this one it is ${here ? 'still on; turn it off with /handoff auto off' : 'off'}.`
+}
+
 // Kept for this process only: background work ends with it.
 const running = atom({ plugin: 'handoff', key: 'running' } as const, [] as readonly RunningTask[])
 /** Bookkeeping only: a failure here must never fail the tool call it follows. */
@@ -642,15 +654,28 @@ export const register: Register = on => {
     })
   })
 
-  // The switch for it, in the menu a right-click opens in the conversation.
+  // The switches for it, in the menu a right-click opens in the conversation. Each
+  // does what its row says, even if the setting has changed since it was drawn.
   on('ui.render', { component: 'ContextMenu' }, async ($, e) => {
-    const { Button } = $.ui.resolve(e)
+    const { Box, Button } = $.ui.resolve(e)
+    const here = await isAuto($)
+    const always = (await $.store.get(ALWAYS).catch(() => undefined)) === true
 
-    return Button({
-      key: 'auto',
-      label: `Turn auto handoff ${(await isAuto($)) ? 'off' : 'on'}`,
-      // Read again at the press: it may have changed since it was drawn.
-      onPress: async () => setHere($, !(await isAuto($))),
+    return Box({
+      flexDirection: 'column',
+      children: [
+        Button({
+          key: 'auto',
+          label: `Turn auto handoff ${here ? 'off' : 'on'} here`,
+          onPress: () => setHere($, !here),
+        }),
+        Button({
+          key: 'always',
+          label: `Turn auto handoff ${always ? 'off' : 'on'} everywhere`,
+          // Said, since the label under the prompt shows this conversation only.
+          onPress: async () => $.ui.toast(await setAlways($, !always)),
+        }),
+      ],
     })
   })
 
@@ -689,23 +714,7 @@ export const register: Register = on => {
         text: `Auto handoff is ${forProject} for the project ${project}, this conversation included, whatever /handoff auto always says. /handoff auto [off] still decides for a single conversation.`,
       }
     }
-    if (args === 'auto always' || args === 'auto always on') {
-      await $.store.set(ALWAYS, true)
-      await $.state.set(AUTO, null, { lasts: 'transcript' })
-      await showStatus($)
-
-      return {
-        text: `Auto handoff is on for every conversation, except where you typed /handoff auto off or /handoff auto off project. In this one it is ${(await isAuto($)) ? 'on' : 'off, because of this project'}. Turn it off with /handoff auto always off.`,
-      }
-    }
-    if (args === 'auto always off') {
-      await $.store.set(ALWAYS, false)
-      await showStatus($)
-
-      return {
-        text: `Auto handoff is no longer on for every conversation, only where you turned it on for a conversation or a project. In this one it is ${(await isAuto($)) ? 'still on; turn it off with /handoff auto off' : 'off'}.`,
-      }
-    }
+    if (/^auto always( on| off)?$/.test(args)) return { text: await setAlways($, !args.endsWith(' off')) }
 
     if (args === 'status') return { text: await describeStatus($) }
     // Only these forms: "/handoff done with the parser, now the tests" is a focus.
