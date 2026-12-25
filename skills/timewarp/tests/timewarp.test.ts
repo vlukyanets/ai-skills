@@ -53,6 +53,7 @@ let now = 0
 let repo: { hash: string; time: number; files: string[] }[] = []
 let dirty: string[] = []
 let refuse = false
+let toasts: string[] = []
 const engine = (on: any, onBash: () => void = () => undefined) => {
   env = { HOME: '/h' }
   store = {}
@@ -64,6 +65,7 @@ const engine = (on: any, onBash: () => void = () => undefined) => {
   repo = [{ hash: 'aaa', time: ms('2026-12-19 12:00'), files: ['old'] }]
   dirty = []
   refuse = false
+  toasts = []
   on('clock.now', () => ({ value: now }))
   on('session.root', () => ({ value: '/w/app' }))
   on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
@@ -81,7 +83,10 @@ const engine = (on: any, onBash: () => void = () => undefined) => {
     labels.push(e.text)
     return { value: undefined }
   })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_: any, e: any) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
   on('fs.read', (_: any, e: any) => ({ value: files[e.path] }))
   on('fs.write', (_: any, e: any) => {
@@ -206,4 +211,39 @@ test('anything else shows the usage', async ($, on) => {
   engine(on)
   expect(await type($, 'strat 2026-12-20')).toMatch(/\/timewarp start/)
   expect(await type($, 'status', 'timewarp:timewarp')).toMatch(/^Off for/)
+})
+
+test('the desktop app gets a label and menu rows while the timeline runs', async ($, on) => {
+  engine(on)
+  const mount = (component: string, props: any) =>
+    $.ui.mount({ plugin: 'timewarp', component, requestId: component, surface: 'desktop', props } as any)
+  const line = await mount('SessionMode', { modes: [] })
+  const menu = await mount('ContextMenu', { row: { component: 'AssistantMessage', requestId: 'm1' } })
+  const text = async () => (await line.find({ type: 'Text', text: /Timewarp/ }))?.text
+  expect(await text()).toBeUndefined()
+  expect(await menu.find({ type: 'Button' })).toBeUndefined()
+  await type($, 'start 2026-12-24 10:00')
+  expect(await text()).toBe('Timewarp: 24 Dec 10:00')
+  // The app's small label stays away.
+  expect(labels.filter(Boolean)).toEqual([])
+  await menu.press({ key: 'hour' } as any)
+  expect(await text()).toBe('Timewarp: 24 Dec 11:00')
+  expect(toasts).toEqual([])
+  await type($, '+1d 4h 30m')
+  await menu.press({ key: 'hour' } as any)
+  expect(await text()).toBe('Timewarp: 25 Dec 15:30')
+  expect(toasts.join()).toMatch(/Not moved/)
+  await menu.press({ key: 'off' } as any)
+  expect(await text()).toBeUndefined()
+  expect(await menu.find({ type: 'Button' })).toBeUndefined()
+  await bash($)
+  expect(ran).toEqual([undefined])
+  await line.unmount()
+  await menu.unmount()
+})
+
+test('a terminal gets the label under the prompt', async ($, on) => {
+  engine(on)
+  await type($, 'start 2026-12-20 10:00')
+  expect(labels).toEqual(['2026-12-20 10:00'])
 })

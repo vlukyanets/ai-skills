@@ -97,6 +97,13 @@ export const show = (ms: number) => {
 
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** `21 Dec 10:40`, for a label. */
+export const showShort = (ms: number) => {
+  const d = new Date(ms)
+
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 export const showDay = (ms: number) => `${NAMES[new Date(ms).getDay()]} ${show(ms)}`
 export const showHours = ({ from, to, days }: Hours) => {
   const time = (m: number) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`

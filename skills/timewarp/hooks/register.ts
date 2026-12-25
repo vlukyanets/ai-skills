@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { gitDate, nextOpen, parseHours, parseMoment, parseSpan, read, show, showDay, showHours, touchDate } from './clock'
+import { gitDate, nextOpen, parseHours, parseMoment, parseSpan, read, show, showDay, showHours, showShort, touchDate } from './clock'
 import type { Timeline } from './clock'
 
 // While a project's timeline is on, git gets its date from the environment, set
@@ -60,10 +60,17 @@ const setDates = async ($: EngineInterface, date: string | undefined) => {
   return author.deny ?? committer.deny
 }
 
-let isShown = false
+/** What the label says the timeline reads; undefined while it is off. */
+let shown: number | undefined
+let isSmallSent = false
+/** Whether the desktop app draws the mod's own label, larger than the app's. */
+let hasOwnLabel = false
 const label = ($: EngineInterface, time: number | undefined) => {
-  if (time !== undefined || isShown) $.ui.status(time === undefined ? undefined : show(time))
-  isShown = time !== undefined
+  shown = time
+  const small = hasOwnLabel ? undefined : time
+  if (small !== undefined || isSmallSent) $.ui.status(small === undefined ? undefined : show(small))
+  isSmallSent = small !== undefined
+  if (hasOwnLabel) $.ui.invalidate('ui.render')
 }
 
 /** Sets what git sees and the label to the project's timeline as it is now. */
@@ -72,7 +79,7 @@ const refresh = async ($: EngineInterface) => {
   const timeline = await load($, project)
   if (!isRunning(timeline)) {
     // Another window may have turned it off. Dates that are not ours stay.
-    if (isShown) await setDates($, undefined)
+    if (shown !== undefined) await setDates($, undefined)
     label($, undefined)
 
     return undefined
@@ -275,6 +282,44 @@ export const register: Register = on => {
     await refresh($).catch(() => undefined)
 
     return next(e)
+  })
+
+  // Text at the right under the desktop app's prompt. Not a button: the app puts a
+  // background behind every button in that place.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    if (e.surface !== 'desktop') return next(e)
+    const beneath = await next(e)
+    if (!hasOwnLabel) {
+      hasOwnLabel = true
+      // The app's small label, if it was sent before, would say it twice.
+      if (isSmallSent) $.ui.status(undefined)
+      isSmallSent = false
+    }
+    if (shown === undefined) return beneath
+    const { Box, Text } = $.ui.resolve(e)
+    // Another mod's label may stand before this one.
+    const mark = beneath.type === 'engine' ? '' : '· '
+
+    return Box({ gap: 'sm', children: [beneath, Text({ children: [`${mark}Timewarp: ${showShort(shown)}`] })] })
+  })
+
+  // In the menu a right-click opens in the conversation, while the timeline runs.
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
+    if (shown === undefined) return next(e)
+    const { Box, Button } = $.ui.resolve(e)
+    // The label shows that it worked; a refusal has to be said.
+    const press = (act: () => Promise<string>, done: RegExp) => async () => {
+      const said = await act().catch(error => `Failed: ${error instanceof Error ? error.message : error}`)
+      if (!done.test(said)) $.ui.toast(said)
+    }
+
+    return Box({
+      flexDirection: 'column',
+      children: [
+        Button({ key: 'hour', label: 'Timewarp: 1 hour forward', onPress: press(() => move($, '1h'), /^The timeline now/) }),
+        Button({ key: 'off', label: 'Timewarp: turn off', onPress: press(() => stop($), /^The timeline is/) }),
+      ],
+    })
   })
 
   // Linked as a skill the command is `timewarp`; installed as a plugin it carries the plugin's name too.

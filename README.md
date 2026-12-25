@@ -83,7 +83,7 @@ claude plugin test skills/handoff
 /timewarp off                      back to real time
 ```
 
-It does nothing until you start it. From then on the timeline runs at the speed of real time, in this project and its git worktrees, in every conversation, until you turn it off. The label at the bottom shows what it reads.
+It does nothing until you start it. From then on the timeline runs at the speed of real time, in this project and its git worktrees, in every conversation, until you turn it off. A label at the bottom, such as `Timewarp: 21 Dec 10:40`, shows what it reads; it is brought up to date with each message and command, not every minute. In the desktop app, right-click a message to move the timeline an hour forward or turn it off.
 
 - A commit Claude makes gets the timeline's date as both author and committer date. The files in it get that date as their modification time, except those edited again since.
 - Dates never go back and are never in the future. A start before the last commit is refused, and if a later commit appears, such as one you make yourself in a terminal, new ones follow it.
