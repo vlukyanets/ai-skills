@@ -117,6 +117,16 @@ const setAlways = async ($: EngineInterface, isOn: boolean) => {
     : `Auto handoff is no longer on for every conversation, only where you turned it on for a conversation or a project. In this one it is ${here ? 'still on; turn it off with /handoff auto off' : 'off'}.`
 }
 
+/** Long enough to read two sentences; the engine's own 4 seconds are not. */
+const TOAST_MS = 10_000
+/** What the user is told once the context is cleared. The file is in /handoff list. */
+const describeHandoff = (text: string, isEarly: boolean) => {
+  const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? ''
+  const task = title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title
+
+  return `${isEarly ? 'Claude saved its notes and cleared the context. Just write your next message.' : 'The context was full. Claude saved its notes and is carrying on.'}${task && ` Task: ${task}`}`
+}
+
 // Kept for this process only: background work ends with it.
 const running = atom({ plugin: 'handoff', key: 'running' } as const, [] as readonly RunningTask[])
 /** Bookkeeping only: a failure here must never fail the tool call it follows. */
@@ -673,7 +683,7 @@ export const register: Register = on => {
           key: 'always',
           label: `Turn auto handoff ${always ? 'off' : 'on'} everywhere`,
           // Said, since the label under the prompt shows this conversation only.
-          onPress: async () => $.ui.toast(await setAlways($, !always)),
+          onPress: async () => $.ui.toast(await setAlways($, !always), { timeoutMs: TOAST_MS }),
         }),
       ],
     })
@@ -800,7 +810,7 @@ export const register: Register = on => {
       const { path, text } = await writeHandoff($, e.messages, keepsResults)
       const work = await runningWork($)
       const prompts = latestPrompts(isEarly ? e.messages : e.messages.slice(0, e.messages.length - kept.length))
-      $.ui.toast(`Context cleared. Continuing from ${path}`)
+      $.ui.toast(describeHandoff(text, isEarly), { timeoutMs: TOAST_MS })
 
       return {
         messages: [
@@ -822,7 +832,10 @@ ${isEarly ? 'This happened between two turns: the last request was answered, and
         ],
       }
     } catch (error) {
-      $.ui.toast(`Auto handoff failed, compacting instead: ${error instanceof Error ? error.message : error}`)
+      $.ui.toast(
+        `Auto handoff did not work, so the context is compacted as usual. Reason: ${error instanceof Error ? error.message : error}.`,
+        { timeoutMs: TOAST_MS },
+      )
 
       return next(e)
     }

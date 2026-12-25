@@ -6,6 +6,7 @@ const PRESENT = { isFullscreen: false, columns: 80 }
 
 let agents: any[] = []
 let labels: unknown[] = []
+let toasts: string[] = []
 let asked: string[] = []
 let repo: Record<string, string | null> = {}
 let contents: Record<string, string> = {}
@@ -37,7 +38,11 @@ const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' 
     return { value: undefined }
   })
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
-  on('ui.toast', () => ({ value: undefined }))
+  toasts = []
+  on('ui.toast', (_: any, e: any) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('session.root', () => ({ value: '/w/app' }))
   on('session.id', () => ({ value: 'sid' }))
@@ -603,4 +608,28 @@ test('the menu also switches every conversation', async ($, on) => {
   await menu.unmount()
   await label.unmount()
   store = {}
+})
+
+test('the message after a handoff names the task, not the file', async ($, on) => {
+  engine(on, { ...good, text: HANDOFF.replace('Handoff: x', `Handoff: fix the parser ${'y'.repeat(90)}`) })
+  await run($, 'auto')
+  await compact($, 'auto')
+  await ($ as any).session.compact({
+    trigger: 'manual',
+    instructions: 'as an auto handoff',
+    messages: [{ role: 'user', text: 'ask', toolUses: [] }, { role: 'assistant', text: 'done', toolUses: [] }],
+  })
+  expect(toasts.length).toBe(2)
+  expect(toasts[0]).toMatch(/^The context was full\. Claude saved its notes and is carrying on\. Task: fix the parser y+…$/)
+  expect(toasts[1]).toMatch(/^Claude saved its notes and cleared the context\. Just write your next message\. Task: fix the parser/)
+  expect(toasts.join()).not.toMatch(/\.md/)
+})
+
+test('a failed handoff says that the context is compacted instead', async ($, on) => {
+  engine(on, { isAnswered: false, reason: 'api-error' })
+  await run($, 'auto')
+  await compact($, 'auto')
+  expect(toasts).toEqual([
+    'Auto handoff did not work, so the context is compacted as usual. Reason: no handoff written: api-error.',
+  ])
 })
