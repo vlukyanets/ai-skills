@@ -3,15 +3,33 @@ import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
 import type { AutoMode, RunningTask } from '../types'
 
-// `/handoff auto` turns this on for one conversation. While it is on, an
+// `/handoff auto` turns this on for one conversation, `/handoff auto always` for all. While it is on, an
 // automatic compaction becomes a handoff: the model writes the handoff file,
 // and the conversation restarts holding only that file. Everything else,
 // including a typed /compact, stays the engine's own.
 const AUTO = { plugin: 'handoff', key: 'auto' } as const
+/** `/handoff auto always`, kept across conversations. */
+const ALWAYS = 'always'
+
+/** What was chosen in this conversation, or else for all of them. */
+const isAuto = async ($: EngineInterface) => {
+  const here = (await $.state.get(AUTO)).value
+  if (typeof here === 'boolean') return here
+  try {
+    return (await $.store.get(ALWAYS)) === true
+  } catch {
+    return false
+  }
+}
+
 /** Shown after the mod's name, so together it reads "handoff auto". */
 const STATUS = 'auto'
+let isShown = false
 const showStatus = async ($: EngineInterface) => {
-  if ((await $.state.get(AUTO)).value) $.ui.status(STATUS)
+  const isOn = await isAuto($)
+  // Clears only a label of its own: `always off` may have come from another window.
+  if (isOn || isShown) $.ui.status(isOn ? STATUS : undefined)
+  isShown = isOn
 }
 
 // Kept for this process only: background work ends with it.
@@ -352,7 +370,7 @@ export const register: Register = on => {
     const args = e.args.trim().toLowerCase()
     if (args === 'auto' || args === 'auto on') {
       await $.state.set(AUTO, true satisfies AutoMode, { lasts: 'transcript' })
-      $.ui.status(STATUS)
+      await showStatus($)
 
       return {
         text: 'Auto handoff is on for this conversation. When the context fills up, Claude will write a handoff file, clear the context and continue from that file. Turn it off with /handoff auto off.',
@@ -360,9 +378,26 @@ export const register: Register = on => {
     }
     if (args === 'auto off') {
       await $.state.set(AUTO, false, { lasts: 'transcript' })
-      $.ui.status(undefined)
+      await showStatus($)
 
-      return { text: 'Auto handoff is off. The context will be compacted as usual.' }
+      return { text: 'Auto handoff is off for this conversation. The context will be compacted as usual.' }
+    }
+    if (args === 'auto always' || args === 'auto always on') {
+      await $.store.set(ALWAYS, true)
+      await $.state.set(AUTO, null, { lasts: 'transcript' })
+      await showStatus($)
+
+      return {
+        text: 'Auto handoff is on for every conversation, this one included, except those where you typed /handoff auto off. Turn it off with /handoff auto always off.',
+      }
+    }
+    if (args === 'auto always off') {
+      await $.store.set(ALWAYS, false)
+      await showStatus($)
+
+      return {
+        text: `Auto handoff is no longer on for every conversation, only where you typed /handoff auto. In this one it is ${(await isAuto($)) ? 'still on; turn it off with /handoff auto off' : 'off'}.`,
+      }
     }
 
     // Written by the model: hand it the exact list, which it may have lost sight of.
@@ -382,7 +417,7 @@ export const register: Register = on => {
   })
 
   on('session.compact', async ($, e, next) => {
-    if (e.agentId || !(await $.state.get(AUTO)).value) return next(e)
+    if (e.agentId || !(await isAuto($))) return next(e)
     // A summary computed ahead would only be thrown away.
     if (e.trigger === 'precompute') return { skip: 'auto handoff is on' }
     if (e.trigger !== 'auto') return next(e)

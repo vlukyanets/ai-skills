@@ -25,6 +25,8 @@ Edits to `SKILL.md` take effect right away. Start a new session after changing a
 /handoff resume <file>        continue from a specific one
 /handoff auto                 from now on, hand off instead of compacting
 /handoff auto off             back to normal compaction
+/handoff auto always          the same in every conversation
+/handoff auto always off      only where you typed /handoff auto
 ```
 
 Handoffs are saved in `~/.claude/handoffs/<project>/`, outside the project, where `<project>` is its path with `-` for `/` (`/home/ann/shop` becomes `-home-ann-shop`). Each new handoff deletes the ones older than 30 days, in every project, but always keeps each project's newest. The age is Claude Code's own `cleanupPeriodDays` setting, which also decides how long it keeps old conversations. To keep a handoff for good, rename it so it no longer starts with a date. Claude Code protects `~/.claude`, so `/handoff` may ask you to approve the write; auto mode below does not ask. In the desktop app the new session starts by itself. In a terminal, type `/clear`, then `/handoff resume`.
@@ -41,7 +43,7 @@ They all end when the Claude Code process they were started in ends. In the desk
 
 ### Auto mode
 
-`/handoff auto` applies to the current conversation only, and stays on if you resume it. When the context fills up, Claude:
+`/handoff auto` applies to the current conversation only, and stays on if you resume it. `/handoff auto always` turns it on in every conversation, old and new, in all projects. `/handoff auto off` still turns it off in a single one. When the context fills up, Claude:
 
 1. writes a handoff to `~/.claude/handoffs/<project>/<date>-auto.md`
 2. clears the context

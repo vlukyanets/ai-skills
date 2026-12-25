@@ -1,5 +1,8 @@
-/** Whether this conversation hands off instead of compacting. */
-export type AutoMode = boolean
+/**
+ * Whether this conversation hands off instead of compacting. Null, or never set:
+ * as `/handoff auto always` says for every conversation.
+ */
+export type AutoMode = boolean | null
 
 /** Background work of the main conversation. Subagents come from the engine's own list. */
 export type RunningTask = {

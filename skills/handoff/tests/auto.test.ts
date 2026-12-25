@@ -6,6 +6,7 @@ const PRESENT = { isFullscreen: false, columns: 80 }
 
 let agents: any[] = []
 let labels: unknown[] = []
+let store: Record<string, unknown> = {}
 let folders: Record<string, any[]> = {}
 let removed: string[] = []
 let days: unknown
@@ -13,6 +14,11 @@ let results: Record<string, any> = {}
 const engine = (on: any, reply: any, env: Record<string, string> = { HOME: '/h' }) => {
   const files: Record<string, string> = {}
   const state: Record<string, unknown> = {}
+  on('store.get', (_: any, e: any) => ({ value: store[e.key] }))
+  on('store.set', (_: any, e: any) => {
+    store[e.key] = e.value
+    return { value: undefined }
+  })
   on('state.get', (_: any, e: any) => ({ value: { value: state[e.key], version: 1 } }))
   on('state.set', (_: any, e: any) => {
     state[e.key] = e.value
@@ -282,4 +288,38 @@ test('the label comes back with every turn while auto is on, and only then', asy
   labels = []
   await turn()
   expect(labels).toEqual([])
+})
+
+const isHandoff = async ($: any) => (await compact($, 'auto')).messages[0].text !== 'engine summary'
+
+test('always: a new conversation hands off without being asked', async ($, on) => {
+  store = { always: true }
+  engine(on, good)
+  expect(await isHandoff($)).toBe(true)
+  await ($ as any).turn.start({ text: 'hi', turnId: 't' })
+  expect(labels).toEqual(['auto'])
+  store = {}
+})
+
+test('always: auto off still wins in one conversation', async ($, on) => {
+  store = { always: true }
+  engine(on, good)
+  await run($, 'auto off')
+  expect(await isHandoff($)).toBe(false)
+  await run($, 'auto always')
+  expect(await isHandoff($)).toBe(true)
+  store = {}
+})
+
+test('always off keeps a conversation that was turned on by itself', async ($, on) => {
+  store = {}
+  engine(on, good)
+  await run($, 'auto always')
+  expect(store.always).toBe(true)
+  expect((await run($, 'auto always off')).text).toMatch(/In this one it is off/)
+  expect(await isHandoff($)).toBe(false)
+  await run($, 'auto')
+  expect((await run($, 'auto always off')).text).toMatch(/still on/)
+  expect(await isHandoff($)).toBe(true)
+  store = {}
 })
