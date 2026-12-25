@@ -1,0 +1,6 @@
+{
+  "name": "recap",
+  "version": "0.1.0",
+  "license": "LicenseRef-MITNC-1.0",
+  "description": "Tells what was done over a day or a week in every project, in a style of your own"
+}

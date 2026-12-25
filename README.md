@@ -6,6 +6,7 @@ A pack of skills for Claude Code. Each one lives in `skills/<name>/SKILL.md`.
 |---|---|
 | [`/handoff`](skills/handoff/SKILL.md) | Moves the current work into a fresh session instead of compacting |
 | [`/timewarp`](skills/timewarp/SKILL.md) | Dates Claude's commits, and the files in them, by a timeline of your own |
+| [`/recap`](skills/recap/SKILL.md) | Tells what was done over a day or a week in every project, in a style of your own |
 
 ## Install
 
@@ -98,4 +99,52 @@ This part is a mod in `skills/timewarp/hooks/`. Run its tests with:
 
 ```bash
 claude plugin test skills/timewarp
+```
+
+## /recap
+
+```
+/recap                          today
+/recap yesterday                also week, month, 3d, 2026-12-20 or 2026-12-20..2026-12-24
+/recap week shop                one project only
+/recap week as report           in another style, this once
+/recap week, one paragraph      with a wish for this recap only
+/recap style                    the styles, and which one is the default
+/recap style report             make it the default
+/recap style new boss <text>    create your own from a description, or from a finished report you paste
+```
+
+It covers every project Claude Code still has a conversation for. A mod collects the facts and Claude only words them:
+
+- your own commits, by the repository's `user.email`, on all branches, each counted once after a rebase. Those dated by `/timewarp` count at their real time.
+- what is not committed or not pushed
+- the newest handoff: where the work stands and what comes next, unless it is marked done
+- titles of conversations, which show work without commits. Their text is never read.
+
+A day runs from 04:00 to 04:00, so work past midnight counts for the evening before. `week` is the last 7 days and `month` the last 30. Claude Code deletes old conversations after `cleanupPeriodDays` (30 by default), so older periods may miss projects.
+
+### Styles
+
+| Style | For |
+|---|---|
+| `brief` | yourself: what was done and where you stopped. The default |
+| `report` | a client or a manager: finished results in plain words |
+| `standup` | a daily standup: done, next, blocked |
+
+Your own live in `~/.claude/recap/styles/<name>.md` and work in every project. One named like a built-in style replaces it. A style is plain text, with a sample if you like:
+
+```markdown
+For my boss. Formal, 10 lines at most, no branches or unfinished work.
+
+## Sample
+**Shop**: customers can now use coupons
+- fewer abandoned carts expected
+```
+
+It sets the tone, language, length, sections and layout, but never the facts. Claude Code protects `~/.claude`, so creating a style may ask you to approve the write.
+
+The mod is in `skills/recap/hooks/`. Run its tests with:
+
+```bash
+claude plugin test skills/recap
 ```
