@@ -1,0 +1,6 @@
+{
+  "name": "timewarp",
+  "version": "0.1.0",
+  "license": "LicenseRef-MITNC-1.0",
+  "description": "Dates Claude's commits, and the files in them, by a timeline of your own"
+}

@@ -5,6 +5,7 @@ A pack of skills for Claude Code. Each one lives in `skills/<name>/SKILL.md`.
 | Skill | What it does |
 |---|---|
 | [`/handoff`](skills/handoff/SKILL.md) | Moves the current work into a fresh session instead of compacting |
+| [`/timewarp`](skills/timewarp/SKILL.md) | Dates Claude's commits, and the files in them, by a timeline of your own |
 
 ## Install
 
@@ -67,4 +68,32 @@ This part is a Claude Code mod in `skills/handoff/hooks/`. Run its tests with:
 
 ```bash
 claude plugin test skills/handoff
+```
+
+## /timewarp
+
+```
+/timewarp start 2026-12-20 10:00   start the project's timeline there
+/timewarp hours 10-19 mon-fri      skip nights and weekends; without days, every day counts
+/timewarp hours off                run around the clock
+/timewarp +2h                      move it forward (also +30m, +1d)
+/timewarp status                   what it reads now, and the last commits
+/timewarp off                      back to real time
+```
+
+It does nothing until you start it. From then on the timeline runs at the speed of real time, in this project and its git worktrees, in every conversation, until you turn it off. The label at the bottom shows what it reads.
+
+- A commit Claude makes gets the timeline's date as both author and committer date. The files in it get that date as their modification time, except those edited again since.
+- Dates never go back and are never in the future. A start before the last commit is refused, and if a later commit appears, such as one you make yourself in a terminal, new ones follow it.
+- Your own commits from a terminal keep the real time, and commits already made are never rewritten.
+- A command that goes to another repository and commits there gets the timeline's date too, but its files and the log do not.
+- If git's dates cannot be set, Claude's git commands are refused instead of committing with the real time.
+- The real time of each commit is kept in `~/.claude/timewarp/<project>/log.tsv`, outside the project.
+
+It does not change what others record by themselves: GitHub keeps its own times for pushes, pull requests and CI runs. Git does not store modification times, so those exist on your disk only.
+
+This part is a mod in `skills/timewarp/hooks/`. Run its tests with:
+
+```bash
+claude plugin test skills/timewarp
 ```
