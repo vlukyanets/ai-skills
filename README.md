@@ -60,6 +60,8 @@ They all end when the Claude Code process they were started in ends. In the desk
 2. clears the context
 3. continues the same task from that file, without waiting for you
 
+In the desktop app, `Auto handoff: on` or `off` at the right under the prompt shows whether it is on. To switch the current conversation, right-click a message and choose `Turn auto handoff on` or `off`, the same as typing `/handoff auto` or `/handoff auto off`. A terminal shows a `handoff auto` label while it is on.
+
 It does not wait for the context to be full: once it is 70% full, the handoff happens between two turns, when nothing is half done. You see a `/compact as an auto handoff` in the chat, and Claude waits for your next message. If a single turn fills the context, the handoff still happens in the middle of it.
 
 Your newest messages are carried over (very long ones lose their middle), and so are any tool results Claude had not used yet. If the handoff cannot be written, normal compaction runs instead. A `/compact` you type yourself always compacts.

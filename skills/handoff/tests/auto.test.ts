@@ -532,3 +532,45 @@ test('an early handoff keeps the last answer and waits for the user', async ($, 
   expect(messages[1].text).toBe('A or B?')
   expect((await early()).messages[0].text).toBe('engine summary')
 })
+
+const mode = (surface: string, modes: string[] = []) =>
+  ({ plugin: 'handoff', component: 'SessionMode', requestId: 'session-mode', surface, props: { modes } }) as any
+
+test('the desktop app gets a label, and a switch in the right-click menu', async ($, on) => {
+  engine(on, good)
+  const label = await $.ui.mount(mode('desktop'))
+  const menu = await $.ui.mount({
+    plugin: 'handoff',
+    component: 'ContextMenu',
+    requestId: 'menu:1',
+    surface: 'desktop',
+    props: { row: { component: 'AssistantMessage', requestId: 'm1' } },
+  } as any)
+  const shown = async () => [
+    (await label.find({ type: 'Text', text: /Auto handoff/ }))?.text,
+    (await menu.find({ type: 'Button' }))?.text,
+  ]
+  expect(await shown()).toEqual(['Auto handoff: off', 'Turn auto handoff on'])
+  // A button there would get a background from the app.
+  expect(await label.find({ type: 'Button' })).toBeUndefined()
+  await menu.press({ key: 'auto' } as any)
+  expect(await shown()).toEqual(['Auto handoff: on', 'Turn auto handoff off'])
+  expect((await compact($, 'auto')).messages[0].text).toMatch(/# Handoff: x/)
+  // The small label stays away.
+  expect(labels.filter(Boolean)).toEqual([])
+  await menu.press({ key: 'auto' } as any)
+  expect(await shown()).toEqual(['Auto handoff: off', 'Turn auto handoff on'])
+  await run($, 'auto')
+  expect(await shown()).toEqual(['Auto handoff: on', 'Turn auto handoff off'])
+  await label.unmount()
+  await menu.unmount()
+})
+
+test('a terminal keeps its label of its own', async ($, on) => {
+  engine(on, good)
+  const ui = await $.ui.mount(mode('terminal', ['focus']))
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await run($, 'auto')
+  expect(labels).toEqual(['auto'])
+  await ui.unmount()
+})

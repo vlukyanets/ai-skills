@@ -88,11 +88,21 @@ const describeStatus = async ($: EngineInterface) => {
 /** Shown after the mod's name, so together it reads "handoff auto". */
 const STATUS = 'auto'
 let isShown = false
+/** Whether the desktop app draws the mod's own label, which says the same and more. */
+let hasOwnLabel = false
 const showStatus = async ($: EngineInterface) => {
-  const isOn = await isAuto($)
+  const isOn = !hasOwnLabel && (await isAuto($))
   // Clears only a label of its own: `always off` may have come from another window.
   if (isOn || isShown) $.ui.status(isOn ? STATUS : undefined)
   isShown = isOn
+  // It follows what was typed here, and settings changed in another window.
+  if (hasOwnLabel) $.ui.invalidate('ui.render')
+}
+
+/** The same choice as typing /handoff auto or /handoff auto off. */
+const setHere = async ($: EngineInterface, isOn: boolean) => {
+  await $.state.set(AUTO, isOn satisfies AutoMode, { lasts: 'transcript' })
+  await showStatus($)
 }
 
 // Kept for this process only: background work ends with it.
@@ -608,19 +618,53 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The desktop app draws the label above small, so there the mod draws its own,
+  // at the right under the prompt. It is text: the app puts a background behind
+  // every button in that place.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    if (e.surface !== 'desktop') return next(e)
+    const isOn = await isAuto($)
+    const beneath = await next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    if (!hasOwnLabel) {
+      hasOwnLabel = true
+      // The small label, if it was sent before, would say it twice.
+      if (isShown) $.ui.status(undefined)
+      isShown = false
+    }
+
+    // Another mod's label may stand before this one.
+    const mark = beneath.type === 'engine' ? '' : '· '
+
+    return Box({
+      gap: 'sm',
+      children: [beneath, Text({ dimColor: !isOn, children: [`${mark}Auto handoff: ${isOn ? 'on' : 'off'}`] })],
+    })
+  })
+
+  // The switch for it, in the menu a right-click opens in the conversation.
+  on('ui.render', { component: 'ContextMenu' }, async ($, e) => {
+    const { Button } = $.ui.resolve(e)
+
+    return Button({
+      key: 'auto',
+      label: `Turn auto handoff ${(await isAuto($)) ? 'off' : 'on'}`,
+      // Read again at the press: it may have changed since it was drawn.
+      onPress: async () => setHere($, !(await isAuto($))),
+    })
+  })
+
   on('command.run', { command: 'handoff' }, async ($, e, next) => {
     const args = e.args.trim().toLowerCase()
     if (args === 'auto' || args === 'auto on') {
-      await $.state.set(AUTO, true satisfies AutoMode, { lasts: 'transcript' })
-      await showStatus($)
+      await setHere($, true)
 
       return {
         text: 'Auto handoff is on for this conversation. When the context fills up, Claude will write a handoff file, clear the context and continue from that file. Turn it off with /handoff auto off.',
       }
     }
     if (args === 'auto off') {
-      await $.state.set(AUTO, false, { lasts: 'transcript' })
-      await showStatus($)
+      await setHere($, false)
 
       return { text: 'Auto handoff is off for this conversation. The context will be compacted as usual.' }
     }
