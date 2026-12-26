@@ -610,19 +610,28 @@ test('the menu also switches every conversation', async ($, on) => {
   store = {}
 })
 
-test('the message after a handoff names the task, not the file', async ($, on) => {
-  engine(on, { ...good, text: HANDOFF.replace('Handoff: x', `Handoff: fix the parser ${'y'.repeat(90)}`) })
-  await run($, 'auto')
-  await compact($, 'auto')
-  await ($ as any).session.compact({
+test('the message after a handoff is the line written for the user', async ($, on) => {
+  const early = {
     trigger: 'manual',
     instructions: 'as an auto handoff',
     messages: [{ role: 'user', text: 'ask', toolUses: [] }, { role: 'assistant', text: 'done', toolUses: [] }],
-  })
-  expect(toasts.length).toBe(2)
-  expect(toasts[0]).toMatch(/^I ran out of room, so I wrote down where we are and kept going\. Still on: fix the parser y+…$/)
-  expect(toasts[1]).toMatch(/^This chat was getting long, .* Just keep writing and we'll pick up from here: fix the parser/)
-  expect(toasts.join()).not.toMatch(/\.md/)
+  }
+  const reply = { ...good, text: HANDOFF.replace('x\n', 'shop, `fix/cart` (PR 7 open); more\n\n- In short: Fixing the cart. Next: your yes to the new design.\n') }
+  engine(on, reply)
+  await run($, 'auto')
+  await compact($, 'auto')
+  await ($ as any).session.compact(early)
+  // Left out by the model: the title, without its asides.
+  reply.text = HANDOFF.replace('x\n', 'shop, `fix/cart` (PR 7 open); more\n')
+  await ($ as any).session.compact(early)
+  reply.text = HANDOFF.replace('x\n', `x\n\n- In short: ${'word '.repeat(60)}\n`)
+  await ($ as any).session.compact(early)
+  expect(toasts.slice(0, 3)).toEqual([
+    'Long chat tidied up, still working. Fixing the cart. Next: your yes to the new design.',
+    'Long chat tidied up. Fixing the cart. Next: your yes to the new design.',
+    'Long chat tidied up. shop, fix/cart',
+  ])
+  expect(toasts[3]).toMatch(/ word…$/)
 })
 
 test('a failed handoff says that the context is compacted instead', async ($, on) => {
@@ -630,6 +639,6 @@ test('a failed handoff says that the context is compacted instead', async ($, on
   await run($, 'auto')
   await compact($, 'auto')
   expect(toasts).toEqual([
-    "I couldn't write my notes this time, so I'm summing up the chat the usual way instead. What went wrong: no handoff written: api-error",
+    "Couldn't tidy up the long chat, so it was compacted the usual way: no handoff written: api-error",
   ])
 })

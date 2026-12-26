@@ -63,6 +63,10 @@ Use this template. Keep every heading, writing "None" where there is nothing. Ai
 > given below, from your first message.
 
 - Language: <the language the user writes in; add any different one they want for code, comments or docs>
+- In short: <for the user, in the language they write in, 120 characters at most:
+  what we are doing, then what comes next or what you need from them. Say it the
+  way a colleague would aloud: no branches, commits, file names, numbers of
+  issues or other shorthand. All on one line.>
 - Written: <date and time>
 - Directory: <absolute path>, branch <branch>
 - Commit: <full hash of HEAD, or None>

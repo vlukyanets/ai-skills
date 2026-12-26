@@ -119,14 +119,15 @@ const setAlways = async ($: EngineInterface, isOn: boolean) => {
 
 /** Long enough to read two sentences; the engine's own 4 seconds are not. */
 const TOAST_MS = 10_000
-/** What the user is told once the context is cleared. The file is in /handoff list. */
+/** What the user is told once the context is cleared: the line written for them, not the title, which is for Claude. */
 const describeHandoff = (text: string, isEarly: boolean) => {
-  const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? ''
-  const task = title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title
+  const written = /^- In short:\s*([^<\s].*)$/m.exec(text)?.[1]
+  // Without that line, the title up to its first aside.
+  const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1]?.split(/;| \(/)[0]
+  const line = (written ?? title ?? '').replace(/[`*]/g, '').trim()
+  const short = line.length > 200 ? `${line.slice(0, 200).replace(/\s+\S*$/, '')}…` : line
 
-  return isEarly
-    ? `This chat was getting long, so I wrote down where we are and started fresh. Just keep writing${task && ` and we'll pick up from here: ${task}`}`
-    : `I ran out of room, so I wrote down where we are and kept going${task && `. Still on: ${task}`}`
+  return `${isEarly ? 'Long chat tidied up.' : 'Long chat tidied up, still working.'}${short && ` ${short}`}`
 }
 
 // Kept for this process only: background work ends with it.
@@ -835,7 +836,7 @@ ${isEarly ? 'This happened between two turns: the last request was answered, and
       }
     } catch (error) {
       $.ui.toast(
-        `I couldn't write my notes this time, so I'm summing up the chat the usual way instead. What went wrong: ${error instanceof Error ? error.message : error}`,
+        `Couldn't tidy up the long chat, so it was compacted the usual way: ${error instanceof Error ? error.message : error}`,
         { timeoutMs: TOAST_MS },
       )
 
