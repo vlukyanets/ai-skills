@@ -8,6 +8,8 @@ A pack of skills for Claude Code. Each one lives in `skills/<name>/SKILL.md`.
 | [`/timewarp`](skills/timewarp/SKILL.md) | Dates Claude's commits, and the files in them, by a timeline of your own |
 | [`/recap`](skills/recap/SKILL.md) | Tells what was done over a day or a week in every project, in a style of your own |
 
+[![Tests](https://github.com/vlukyanets/ai-skills/actions/workflows/test.yml/badge.svg)](https://github.com/vlukyanets/ai-skills/actions/workflows/test.yml)
+
 ## Install
 
 From this folder, link a skill into your personal skills so it works in every project:

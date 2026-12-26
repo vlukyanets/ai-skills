@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: [handoff, recap, timewarp]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The newest one, so that a release that breaks the mods shows here. Needs no account.
+      - run: npm install --global @anthropic-ai/claude-code
+      - run: claude --version
+      - run: claude plugin validate skills/${{ matrix.skill }}
+      - run: claude plugin test skills/${{ matrix.skill }}
