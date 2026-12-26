@@ -124,7 +124,7 @@ It covers every project Claude Code still has a conversation for. A mod collects
 - your own commits, by the repository's `user.email`, on all branches, each counted once after a rebase. Those dated by `/timewarp` count at their real time.
 - what is not committed or not pushed
 - the newest handoff: where the work stands and what comes next, unless it is marked done
-- titles of conversations, which show work without commits. Their text is never read.
+- titles of conversations, which show work without commits. Their text never reaches the recap. What was found in each is remembered, so only the first recap has to go through them all.
 
 A day runs from 04:00 to 04:00, so work past midnight counts for the evening before. `week` is the last 7 days and `month` the last 30. Claude Code deletes old conversations after `cleanupPeriodDays` (30 by default), so older periods may miss projects.
 

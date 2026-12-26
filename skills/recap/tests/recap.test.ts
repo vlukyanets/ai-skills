@@ -40,6 +40,7 @@ type Repo = {
 let files: Record<string, { text: string; at: string }> = {}
 let repos: Record<string, Repo> = {}
 let store: Record<string, unknown> = {}
+let greps = 0
 const BUILT_IN: Record<string, string> = { brief: 'Short.', report: 'For others.', standup: 'Done, next, blocked.' }
 
 const folderExists = (path: string) => [...Object.keys(files), ...Object.keys(repos).map(repo => `${repo}/x`)].some(each => each.startsWith(`${path}/`))
@@ -47,6 +48,7 @@ const repoOf = (path: string) => Object.keys(repos).find(repo => path === repo |
 
 const git = (cwd: string, args: string[]): string | undefined => {
   if (args[0] === 'grep') {
+    greps++
     const { text = '' } = files[`${cwd}/${args.at(-1)?.slice(2)}`] ?? {}
     const patterns = args.flatMap((arg, i) => (args[i - 1] === '-e' ? [arg] : []))
     return text.split('\n').flatMap(line => patterns.flatMap(pattern => new RegExp(pattern).exec(line)?.[0] ?? [])).join('\n')
@@ -93,14 +95,14 @@ const computer = (on: any) => {
     return {
       value: [...names].map(name => {
         const file = files[`${e.path}/${name}`]
-        return { name, kind: file ? 'file' : 'dir', size: 1, mtimeMs: file ? ms(file.at) : 0, isLink: false }
+        return { name, kind: file ? 'file' : 'dir', size: file?.text.length ?? 0, mtimeMs: file ? ms(file.at) : 0, isLink: false }
       }),
     }
   })
   on('fs.read', (_: any, e: any) => {
     const text = files[e.path]?.text ?? (e.path.startsWith('/h/') ? undefined : BUILT_IN[/([^/]+)\.md$/.exec(e.path)?.[1] ?? ''])
     if (text === undefined) throw new Error('ENOENT')
-    return { value: text }
+    return { value: e.offset === undefined ? text : text.slice(e.offset, e.offset + e.length) }
   })
   on('process.run', (_: any, e: any) => {
     const stdout = git(e.cwd ?? e.init?.cwd, e.argv.slice(2))
@@ -153,6 +155,35 @@ test('a conversation Claude did not answer in is not work', async ($, on) => {
   talk('a', '/h/code/idle', '2026-12-26 12:00', 'Idle', 'system')
   talk('b', '/tmp/claude-1000/x', '2026-12-26 12:00', 'Scratch')
   expect(await facts($)).toMatch(/No work found/)
+})
+
+test('a conversation is read once, and then only its new end', async ($, on) => {
+  computer(on)
+  repos['/h/code/shop'] = {}
+  repos['/h/code/blog'] = {}
+  talk('a', '/h/code/shop', '2026-12-25 12:00', 'Cart')
+  talk('b', '/h/code/blog', '2026-12-26 12:00', 'Theme')
+  const first = await facts($, { period: 'week' })
+  greps = 0
+  expect(await facts($, { period: 'week' })).toBe(first)
+  expect(await facts($, { period: 'yesterday' })).toMatch(/Total: 1 project,[\s\S]*12-25 12:00 Cart/)
+
+  // It goes on, in another folder and under a new title.
+  const path = '/h/.claude/projects/p/a.jsonl'
+  const before = files[path]?.text ?? ''
+  talk('a', '/h/code/blog', '2026-12-26 13:00', 'Cart and theme')
+  files[path] = { at: NOW, text: `${before}\n${files[path]?.text}` }
+  const grown = await facts($, { period: 'week' })
+  expect(greps).toBe(0)
+  expect(grown).toMatch(/## blog[\s\S]*12-26 13:00 Cart and theme\n {2}12-26 12:00 Theme/)
+  expect(grown).toMatch(/## shop[\s\S]*12-25 12:00 Cart and theme/)
+
+  // A shorter one was rewritten, so nothing kept of it counts.
+  talk('a', '/h/code/shop', '2026-12-24 12:00', 'Anew')
+  expect(await facts($, { period: 'week' })).toMatch(/12-24 12:00 Anew/)
+  expect(greps).toBe(1)
+  delete files[path]
+  expect(await facts($, { period: 'week' })).not.toMatch(/Anew|shop/)
 })
 
 test('deleted worktrees, moved folders and folders of repositories join their project', async ($, on) => {

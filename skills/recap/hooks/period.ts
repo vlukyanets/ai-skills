@@ -36,6 +36,13 @@ const parseDay = (text: string): Day | undefined => {
   return showDay(startOf(day)) === text ? day : undefined
 }
 
+/** The day a time counts for. */
+export const dayOf = (time: number) => {
+  const at = new Date(time)
+
+  return showDay(new Date(at.getFullYear(), at.getMonth(), at.getDate() - (at.getHours() < DAY_STARTS ? 1 : 0), 12).getTime())
+}
+
 const COUNTS: Record<string, number> = { today: 1, week: 7, month: 30 }
 
 /** Resolves to undefined when the text is not a period. */

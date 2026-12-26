@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { showDay, showTime } from './period'
+import { dayOf, showDay, showTime } from './period'
 import type { Period } from './period'
 
 // What was done in every project in a period. Only reads. Of conversations it
@@ -66,7 +66,7 @@ export async function filesIn($: EngineInterface, folder: string, name: RegExp) 
 
   return entries
     .filter(entry => entry.kind === 'file' && name.test(entry.name))
-    .map(entry => ({ path: `${folder}/${entry.name}`, name: entry.name, time: entry.mtimeMs }))
+    .map(entry => ({ path: `${folder}/${entry.name}`, name: entry.name, time: entry.mtimeMs, size: entry.size }))
 }
 async function readText($: EngineInterface, path: string) {
   return $.fs.read(path).then(String, () => '')
@@ -86,12 +86,25 @@ async function git($: EngineInterface, cwd: string, ...args: string[]) {
 // --- Conversations
 
 type Talk = { folder: string; time?: number; title?: string }
+/** What is kept of a conversation, so that next time only its new end is read. */
+type Seen = {
+  size: number
+  title?: string | undefined
+  /** By folder: the last answer of each day, a day being that of a period. */
+  days: Record<string, Record<string, number>>
+}
+/** Bump it when what is kept changes. */
+const SEEN = 'seen-1'
 
 // Claude's own rows only: the app also writes records of its own, such as a
 // reconnect, to idle conversations. Inside a text these quotes would be escaped.
 const ANSWER = '"type":"assistant","uuid":"[^"]*","timestamp":"[^"]*"[^{}]*"cwd":"[^"]*"'
 const TITLE = '^\\{"type":"(custom|ai)-title".*$'
-const HEAD_BYTES = 262_144
+const CHUNK = 4 * 1024 * 1024
+/** More than this is left to git, which is faster from the start than the mod by chunks. */
+const MAX_TAIL = 4 * CHUNK
+/** Covers a row's end that was cut where the last reading stopped. */
+const OVERLAP = 64 * 1024
 
 const parseString = (text: string | undefined) => {
   try {
@@ -101,41 +114,65 @@ const parseString = (text: string | undefined) => {
   }
 }
 
-async function talksOf($: EngineInterface, folder: string, period: Period): Promise<Talk[]> {
-  const files = await filesIn($, folder, /\.jsonl$/)
-  const talks = await mapSome(files, async ({ path, name, time }): Promise<Talk[]> => {
-    if (time < period.since) {
-      // An older one only tells which folder it was in, for commits made without Claude.
-      const head = String(await $.fs.read(path, { offset: 0, length: HEAD_BYTES }).catch(() => ''))
-      const cwd = parseString(/[,{]"cwd":("(?:[^"\\]|\\.)*")/.exec(head)?.[1])
-
-      return cwd ? [{ folder: cwd }] : []
+/** Adds the found rows to what is known of the conversation. */
+const note = (seen: Seen, rows: Iterable<string>) => {
+  for (const row of rows) {
+    if (row.startsWith('{')) {
+      seen.title = parseString(/"(?:customTitle|aiTitle)":("(?:[^"\\]|\\.)*")/.exec(row)?.[1]) ?? seen.title
+      continue
     }
-    // Conversations reach 100 MB, so git picks the lines instead of the mod reading them all.
-    const found = await git($, folder, 'grep', '--no-index', '-a', '-h', '-o', '-E', '-e', ANSWER, '-e', TITLE, '--', `./${name}`)
-    const times = new Map<string, number | undefined>()
-    let title: string | undefined
-    for (const line of (found ?? '').split('\n')) {
-      if (line.startsWith('{')) {
-        title = parseString(/"(?:customTitle|aiTitle)":("(?:[^"\\]|\\.)*")/.exec(line)?.[1]) ?? title
-        continue
-      }
-      const cwd = parseString(/"cwd":("(?:[^"\\]|\\.)*")$/.exec(line)?.[1])
-      const at = Date.parse(/"timestamp":"([^"]*)"/.exec(line)?.[1] ?? '')
-      if (!cwd || Number.isNaN(at)) continue
-      const known = times.get(cwd)
-      const isInside = at >= period.since && at < period.until
-      times.set(cwd, isInside ? Math.max(at, known ?? at) : known)
+    const cwd = parseString(/"cwd":("(?:[^"\\]|\\.)*")$/.exec(row)?.[1])
+    const at = Date.parse(/"timestamp":"([^"]*)"/.exec(row)?.[1] ?? '')
+    if (!cwd || Number.isNaN(at)) continue
+    const days = (seen.days[cwd] ??= {})
+    const day = dayOf(at)
+    days[day] = Math.max(at, days[day] ?? at)
+  }
+}
+
+async function readTalk($: EngineInterface, folder: string, name: string, size: number, known?: Seen): Promise<Seen> {
+  if (known?.size === size) return known
+  if (known && size > known.size && size - known.size < MAX_TAIL) {
+    const seen: Seen = structuredClone(known)
+    for (let at = Math.max(0, known.size - OVERLAP); at < size; at += CHUNK - OVERLAP) {
+      const text = String(await $.fs.read(`${folder}/${name}`, { offset: at, length: CHUNK }))
+      note(seen, [...text.matchAll(new RegExp(`${ANSWER}|${TITLE}`, 'gm'))].map(match => match[0]))
     }
 
-    return [...times].map(([cwd, at]) => ({
-      folder: cwd,
-      ...(at !== undefined && { time: at }),
-      ...(title !== undefined && { title }),
-    }))
-  }, 4)
+    return { ...seen, size }
+  }
+  // Conversations reach 100 MB, so git picks the rows instead of the mod reading them all.
+  const found = await git($, folder, 'grep', '--no-index', '-a', '-h', '-o', '-E', '-e', ANSWER, '-e', TITLE, '--', `./${name}`)
+  const seen: Seen = { size, days: {} }
+  note(seen, (found ?? '').split('\n'))
 
-  return talks.flat()
+  return seen
+}
+
+/** Every kept conversation by folder; no time if Claude answered nothing there in the period. */
+async function talksIn($: EngineInterface, folder: string, period: Period): Promise<Talk[]> {
+  const kept = (await $.store.get(SEEN).catch(() => undefined)) as Record<string, Seen> | undefined
+  const folders = (await $.fs.list(folder).catch(() => [])).filter(entry => entry.kind === 'dir')
+  const files = (
+    await mapSome(folders, async entry =>
+      (await filesIn($, `${folder}/${entry.name}`, /\.jsonl$/)).map(file => ({ ...file, folder: `${folder}/${entry.name}` })),
+    )
+  ).flat()
+  const read = new Map(
+    await mapSome(files, async file => [file.path, await readTalk($, file.folder, file.name, file.size, kept?.[file.path])] as const),
+  )
+  // Deleted conversations drop out. It only saves time, so a failure is no matter.
+  if (files.some(({ path }) => read.get(path) !== kept?.[path]) || Object.keys(kept ?? {}).length !== files.length) {
+    await $.store.set(SEEN, Object.fromEntries(read)).catch(() => undefined)
+  }
+
+  return [...read.values()].flatMap(({ days, title }) =>
+    Object.entries(days).map(([cwd, times]) => {
+      const inside = Object.values(times).filter(at => at >= period.since && at < period.until)
+
+      return { folder: cwd, ...(inside.length && { time: Math.max(...inside) }), ...(title !== undefined && { title }) }
+    }),
+  )
 }
 
 // --- Projects
@@ -254,11 +291,8 @@ export async function collect($: EngineInterface, period: Period, project?: stri
   const handoffs = `${claude}/handoffs`
   const places = { timewarp: `${home}/.claude/timewarp` }
 
-  const folders = (await $.fs.list(`${claude}/projects`).catch(() => [])).filter(entry => entry.kind === 'dir')
-  const talks = (await mapSome(folders, entry => talksOf($, `${claude}/projects/${entry.name}`, period), 4))
-    .flat()
-    // Claude's own scratch folders.
-    .filter(talk => !/^(\/private)?\/tmp\/claude-/.test(talk.folder))
+  // Without Claude's own scratch folders.
+  const talks = (await talksIn($, `${claude}/projects`, period)).filter(talk => !/^(\/private)?\/tmp\/claude-/.test(talk.folder))
 
   const cwds = [...new Set(talks.map(talk => talk.folder))]
   const found = new Map((await mapSome(cwds, async cwd => [cwd, await rootOf($, cwd)] as const)))
