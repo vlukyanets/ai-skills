@@ -363,6 +363,47 @@ test('list shows the newest handoff of each project, newest first', async ($, on
   missing = []
 })
 
+test('list and the panel use the line written for the user', async ($, on) => {
+  const files = engine(on, good)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  folders = stored()
+  const waiting = '/h/.claude/handoffs/-w-gone/2025-01-02-1000-b.md'
+  contents = {
+    '/h/.claude/handoffs/-w-app/2026-02-01-1000-recent.md':
+      '# Handoff: parser, `fix/x` (PR 7)\n\n- In short: Fixing the parser. Tests come next.\n- Directory: /w/app, branch main\n\n## Next steps\n1. Run `t.sh`\n',
+    [waiting]: '# Handoff: job\n\n- In short: Pick a name for the job.\n- Directory: /w/gone, branch main\n\n## Next steps\n1. WAIT (name): rename\n',
+  }
+  const { text } = await run($, 'list')
+  expect(text).toMatch(/1\. \/w\/app, 10 days ago\n   Fixing the parser\. Tests come next\.\n   ~/)
+  expect(text).toMatch(/80 days ago, waiting for you\n   Pick a name for the job\.\n   ~/)
+
+  expect((await run($, 'panel')).text).toBe('The panel is open.')
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const panel = await $.ui.mount({
+      plugin: 'handoff',
+      component: 'Pane',
+      requestId: 'handoffs',
+      surface,
+      props: { title: 'Projects', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+    } as any)
+    expect(await panel.find({ type: 'Text', text: /Waiting for you/ } as any)).toBeDefined()
+    expect(await panel.find({ type: 'Text', text: /Pick a name/ } as any)).toBeDefined()
+    expect(await panel.find({ type: 'Text', text: /^Done$/ } as any)).toBeUndefined()
+    await panel.press({ key: `done:${waiting}` } as any)
+    expect(files[waiting]).toMatch(/^# Handoff: job\n\n> \*\*Done\*\*/)
+    const original = contents[waiting] as string
+    contents = { ...contents, [waiting]: files[waiting] as string }
+    await panel.press({ key: 'refresh' } as any)
+    expect(await panel.find({ type: 'Text', text: /Waiting for you/ } as any)).toBeUndefined()
+    await panel.press({ key: `reopen:${waiting}` } as any)
+    expect(files[waiting]).toBe(original)
+    contents = { ...contents, [waiting]: original }
+    await panel.unmount()
+  }
+  folders = {}
+  contents = {}
+})
+
 test('list copes with no handoffs and with files that lost their headings', async ($, on) => {
   engine(on, good)
   expect((await run($, 'list')).text).toMatch(/No handoffs yet/)
@@ -621,6 +662,11 @@ test('the message after a handoff is the line written for the user', async ($, o
   await run($, 'auto')
   await compact($, 'auto')
   await ($ as any).session.compact(early)
+  // Claude's own message, in the user's language, stands in place of ours.
+  const file = reply.text
+  reply.text = `Message: Прибрал длинный чат. Жду ваше решение по скидке.\n\n${file}`
+  await ($ as any).session.compact(early)
+  expect(toasts.pop()).toBe('Прибрал длинный чат. Жду ваше решение по скидке.')
   // Left out by the model: the title, without its asides.
   reply.text = HANDOFF.replace('x\n', 'shop, `fix/cart` (PR 7 open); more\n')
   await ($ as any).session.compact(early)

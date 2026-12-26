@@ -119,15 +119,26 @@ const setAlways = async ($: EngineInterface, isOn: boolean) => {
 
 /** Long enough to read two sentences; the engine's own 4 seconds are not. */
 const TOAST_MS = 10_000
-/** What the user is told once the context is cleared: the line written for them, not the title, which is for Claude. */
-const describeHandoff = (text: string, isEarly: boolean) => {
+/** What a handoff is about, in the line written for the user; the title is for Claude, so only up to its first aside. */
+const summaryOf = (text: string) => {
   const written = /^- In short:\s*([^<\s].*)$/m.exec(text)?.[1]
-  // Without that line, the title up to its first aside.
   const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1]?.split(/;| \(/)[0]
-  const line = (written ?? title ?? '').replace(/[`*]/g, '').trim()
-  const short = line.length > 200 ? `${line.slice(0, 200).replace(/\s+\S*$/, '')}…` : line
 
-  return `${isEarly ? 'Long chat tidied up.' : 'Long chat tidied up, still working.'}${short && ` ${short}`}`
+  return { isWritten: written !== undefined, summary: shorten(written ?? title ?? '') }
+}
+const shorten = (text: string) => {
+  const line = text.replace(/[`*]/g, '').trim()
+
+  return line.length > 200 ? `${line.slice(0, 200).replace(/\s+\S*$/, '')}…` : line
+}
+
+/** What the user is told once the context is cleared: Claude's own words for it, or else ours. */
+const describeHandoff = (reply: string, text: string, isEarly: boolean) => {
+  const message = /^Message:\s*([^<\s].*)$/m.exec(reply)?.[1]
+  if (message) return shorten(message)
+  const { summary } = summaryOf(text)
+
+  return `${isEarly ? 'Long chat tidied up.' : 'Long chat tidied up, still working.'}${summary && ` ${summary}`}`
 }
 
 // Kept for this process only: background work ends with it.
@@ -234,80 +245,115 @@ const handoffsIn = async ($: EngineInterface, folder: string): Promise<HandoffFi
 const fullPath = async ($: EngineInterface, path: string) =>
   (path.startsWith('~') ? `${await $.env.get('HOME')}${path.slice(1)}` : path).replace(/(.)[\\/]+$/, '$1')
 
-/**
- * Marks a project's newest handoff as finished, or takes the mark off. The list
- * then leaves the project out until it gets a newer handoff.
- */
+/** Marks a handoff as finished, or takes the mark off. Resolves to whether it changed. */
+const setDone = async ($: EngineInterface, path: string, isDone: boolean) => {
+  const text = await $.fs.read(path)
+  if (DONE.test(text) === isDone) return false
+  const mark = `> **Done** ${stamp(new Date()).slice(0, 10)}\n\n`
+  await $.fs.write(
+    path,
+    isDone ? (/^# .*\n+/.test(text) ? text.replace(/^# .*\n+/, head => `${head.trimEnd()}\n\n${mark}`) : mark + text) : text.replace(DONE, ''),
+  )
+  // The panel may be open.
+  $.ui.invalidate('ui.render')
+
+  return true
+}
+
+/** `/handoff done`: the list then leaves the project out until it gets a newer handoff. */
 const markDone = async ($: EngineInterface, isDone: boolean, project?: string) => {
   const root = project ? await fullPath($, project) : await $.session.root()
   const [file] = await handoffsIn($, await handoffFolder($, root))
   if (!file) return `No handoffs for ${root}.`
 
-  const text = await $.fs.read(file.path)
-  const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1] ?? file.path
-  if (DONE.test(text) === isDone) return `Already ${isDone ? 'marked done' : 'not marked done'}: ${title}`
-  const mark = `> **Done** ${stamp(new Date()).slice(0, 10)}\n\n`
-  await $.fs.write(
-    file.path,
-    isDone ? (/^# .*\n+/.test(text) ? text.replace(/^# .*\n+/, head => `${head.trimEnd()}\n\n${mark}`) : mark + text) : text.replace(DONE, ''),
-  )
+  const title = /^# Handoff:\s*(.+)$/m.exec(await $.fs.read(file.path))?.[1] ?? file.path
+  if (!(await setDone($, file.path, isDone))) return `Already ${isDone ? 'marked done' : 'not marked done'}: ${title}`
 
   return isDone
     ? `Marked done: ${title}\n/handoff list leaves this project out until its next handoff. Undo with /handoff done off${project ? ` ${project}` : ''}.`
     : `No longer marked done: ${title}`
 }
 
-/** The newest handoff of each project, newest first, read from the template's own headings. */
-const listHandoffs = async ($: EngineInterface) => {
+type Project = {
+  /** Its folder, `~` for the home folder. */
+  name: string
+  isGone: boolean
+  /** Its newest handoff. */
+  path: string
+  shortPath: string
+  mtimeMs: number
+  isDone: boolean
+  summary: string
+  /** The first next step, where the summary does not tell it already. */
+  step?: string
+  isWaiting: boolean
+}
+
+/** Every project by its newest handoff, newest first, read from the template's own headings. */
+const listProjects = async ($: EngineInterface): Promise<Project[]> => {
   const all = await allHandoffs($)
-  const none = 'No handoffs yet. /handoff writes one.'
-  if (!(await $.fs.exists(all))) return none
-
-  const newest: { path: string; mtimeMs: number; folder: string; text: string }[] = []
-  let finished = 0
-  for (const project of await $.fs.list(all)) {
-    if (project.kind !== 'dir') continue
-    const [file] = await handoffsIn($, `${all}/${project.name}`)
-    if (!file) continue
-    const text = await $.fs.read(file.path).catch(() => '')
-    if (DONE.test(text)) finished++
-    else newest.push({ ...file, folder: project.name, text })
-  }
-  if (!newest.length) return finished ? `Nothing open: the newest handoff of every project (${finished}) is marked done.` : none
-  newest.sort((a, b) => b.mtimeMs - a.mtimeMs)
-
+  if (!(await $.fs.exists(all))) return []
   const home = await $.env.get('HOME')
   const short = (path: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
-  const entries = await Promise.all(
-    newest.slice(0, LISTED).map(async ({ path, mtimeMs, folder, text }, i) => {
-      const title = /^# Handoff:\s*(.+)$/m.exec(text)?.[1] ?? '(no title)'
+
+  const projects = await Promise.all(
+    (await $.fs.list(all)).map(async (project): Promise<Project | undefined> => {
+      if (project.kind !== 'dir') return undefined
+      const [file] = await handoffsIn($, `${all}/${project.name}`)
+      if (!file) return undefined
+      const text = await $.fs.read(file.path).catch(() => '')
       const written = /^- Directory:\s*`?(\/.*?|[A-Za-z]:.*?)`?(?:,\s|\s\(|\s*$)/m.exec(text)?.[1]
-      const directory = written && rootOf(written, folder)
-      const isGone = directory ? !(await $.fs.exists(directory).catch(() => true)) : false
+      const directory = written && rootOf(written, project.name)
       const steps = /^## Next steps\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text)?.[1] ?? ''
       const step = /^\s*1[.)]\s+([\s\S]*?)(?=^\s*\d+[.)]\s|(?![\s\S]))/m.exec(steps)?.[1]
+      const { isWritten, summary } = summaryOf(text)
 
-      return [
-        `${i + 1}. ${directory ? short(directory) : folder}${isGone ? ' (folder deleted)' : ''}, ${age(mtimeMs)}`,
-        `   ${oneLine(title, 120)}`,
-        step && `   ${/^WAIT\b/.test(step) ? 'Waiting for you' : 'Next'}: ${oneLine(step.replace(/^WAIT\s*/, ''), 200)}`,
-        `   ${short(path)}`,
-      ]
-        .filter(Boolean)
-        .join('\n')
+      return {
+        name: directory ? short(directory) : project.name,
+        isGone: directory ? !(await $.fs.exists(directory).catch(() => true)) : false,
+        path: file.path,
+        shortPath: short(file.path),
+        mtimeMs: file.mtimeMs,
+        isDone: DONE.test(text),
+        summary: summary || '(no title)',
+        ...(step && !isWritten && { step: oneLine(step.replace(/^WAIT\s*/, ''), 200) }),
+        isWaiting: /^WAIT\b/.test(step ?? ''),
+      }
     }),
   )
-  const rest = newest.length - entries.length
+
+  return projects.filter(project => project !== undefined).sort((a, b) => b.mtimeMs - a.mtimeMs)
+}
+const headOf = ({ name, isGone, mtimeMs }: Project) => `${name}${isGone ? ' (folder deleted)' : ''}, ${age(mtimeMs)}`
+
+/** The answer to `/handoff list`. */
+const listHandoffs = async ($: EngineInterface) => {
+  const projects = await listProjects($)
+  const open = projects.filter(({ isDone }) => !isDone)
+  const finished = projects.length - open.length
+  if (!open.length) {
+    return finished ? `Nothing open: the newest handoff of every project (${finished}) is marked done.` : 'No handoffs yet. /handoff writes one.'
+  }
 
   return [
     'The newest handoff of each project. Some may still be going in another chat.',
-    ...entries,
-    ...(rest > 0 ? [`and ${rest} older`] : []),
+    ...open.slice(0, LISTED).map((project, i) =>
+      [
+        `${i + 1}. ${headOf(project)}${project.isWaiting && !project.step ? ', waiting for you' : ''}`,
+        `   ${project.summary}`,
+        ...(project.step ? [`   ${project.isWaiting ? 'Waiting for you' : 'Next'}: ${project.step}`] : []),
+        `   ${project.shortPath}`,
+      ].join('\n'),
+    ),
+    ...(open.length > LISTED ? [`and ${open.length - LISTED} older`] : []),
     ...(finished ? [`Marked done and left out: ${finished}.`] : []),
-    'When one is finished, type /handoff done in its folder, or /handoff done <folder> from anywhere.',
+    'When one is finished, type /handoff done in its folder, or /handoff done <folder> from anywhere. /handoff panel shows them beside the chat.',
     'To continue one, open Claude Code in its folder and type /handoff resume. If the folder is deleted, type /handoff resume with the full path of the file.',
   ].join('\n\n')
 }
+
+const PANEL = 'handoffs'
+const openPanel = ($: EngineInterface) => $.ui.open({ id: PANEL, title: 'Projects' })
 
 const RESTART = 'The context was full, so it was cleared.'
 
@@ -503,7 +549,7 @@ const template = async ($: EngineInterface) => {
   return found.replaceAll('${CLAUDE_SESSION_ID}', await $.session.id())
 }
 
-const writeHandoff = async ($: EngineInterface, messages: readonly SessionMessage[], keepsResults: boolean) => {
+const writeHandoff = async ($: EngineInterface, messages: readonly SessionMessage[], keepsResults: boolean, isEarly: boolean) => {
   const root = await $.session.root()
   const now = stamp(new Date())
   const [shape, status, log, branch, work, commit] = await Promise.all([
@@ -516,7 +562,9 @@ const writeHandoff = async ($: EngineInterface, messages: readonly SessionMessag
   ])
 
   const reply = await $.model.fork({
-    prompt: `The context is full. It is about to be cleared, and you will continue from a handoff file alone. Write that file now. You have no tools: reply with the file's text and nothing else, starting at "# Handoff:".
+    prompt: `The context is full. It is about to be cleared, and you will continue from a handoff file alone. Write that file now. You have no tools: reply with one message line, then the file's text and nothing else, starting at "# Handoff:".
+
+The message line is "Message: " and what the user will read in a small notice, not part of the file. Write it in the language they write in, 160 characters at most, the way a friendly colleague would say it: that you tidied up the long chat ${isEarly ? 'and what you need from them or what comes next' : 'and are still working, and on what'}. Plain words: no branches, commits, file names, issue numbers or terms such as context, compaction or handoff. Do not promise that everything was kept.
 
 Use this template. Keep every heading, writing "None" where there is nothing. Aim for one page, and refer to files by path:line instead of pasting them. Mark a step WAIT only if the user must approve or answer something first. Work you are in the middle of is not WAIT. For a secret, write what it is for, never its value. Only list as verified what you saw run. A message starting "${RESTART}" was automatic: the user did not write it.${keepsResults ? ' The last tool calls and their results stay in the conversation after the file, so do not plan to repeat them.' : ''}
 
@@ -545,7 +593,9 @@ ${latestRows(messages)}`,
   await $.fs.write(path, `${text}\n`)
   await deleteOld($)
 
-  return { path, text }
+  $.ui.invalidate('ui.render')
+
+  return { path, text, message: describeHandoff(await $.session.redact(reply.text.slice(0, start)), text, isEarly) }
 }
 
 export const register: Register = on => {
@@ -667,6 +717,46 @@ export const register: Register = on => {
     })
   })
 
+  // Every project with an open handoff, those waiting for the user first.
+  on('ui.render', { component: 'Pane', requestId: PANEL }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const projects = await listProjects($)
+    const open = projects.filter(({ isDone }) => !isDone)
+    const card = (project: Project) =>
+      Box({
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        gap: 1,
+        children: [
+          Box({
+            flexDirection: 'column',
+            flexShrink: 1,
+            children: [Text({ bold: true, children: [headOf(project)] }), Text({ dimColor: project.isDone, children: [project.summary] })],
+          }),
+          Button({
+            key: `${project.isDone ? 'reopen' : 'done'}:${project.path}`,
+            label: project.isDone ? 'Reopen' : 'Done',
+            onPress: async () => void (await setDone($, project.path, !project.isDone)),
+          }),
+        ],
+      })
+    const section = (title: string, some: Project[]) =>
+      some.length ? [Box({ flexDirection: 'column', gap: 1, children: [Text({ dimColor: true, children: [title] }), ...some.map(card)] })] : []
+
+    return Box({
+      flexDirection: 'column',
+      gap: 1,
+      children: [
+        ...(open.length ? [] : [Text({ dimColor: true, children: [projects.length ? 'Nothing open.' : 'No handoffs yet. /handoff writes one.'] })]),
+        ...section('Waiting for you', open.filter(({ isWaiting }) => isWaiting)),
+        ...section('In progress', open.filter(({ isWaiting }) => !isWaiting).slice(0, LISTED)),
+        ...section('Done', projects.filter(({ isDone }) => isDone).slice(0, 5)),
+        // Other chats write handoffs too, and nothing tells this one.
+        Button({ key: 'refresh', label: 'Refresh', onPress: () => $.ui.invalidate('ui.render') }),
+      ],
+    })
+  })
+
   // The switches for it, in the menu a right-click opens in the conversation. Each
   // does what its row says, even if the setting has changed since it was drawn.
   on('ui.render', { component: 'ContextMenu' }, async ($, e) => {
@@ -688,6 +778,7 @@ export const register: Register = on => {
           // Said, since the label under the prompt shows this conversation only.
           onPress: async () => $.ui.toast(await setAlways($, !always), { timeoutMs: TOAST_MS }),
         }),
+        Button({ key: 'panel', label: 'Show handoffs of all projects', onPress: async () => void (await openPanel($)) }),
       ],
     })
   })
@@ -738,6 +829,11 @@ export const register: Register = on => {
       } catch (error) {
         return { text: `Could not mark the handoff: ${error instanceof Error ? error.message : error}` }
       }
+    }
+    if (args === 'panel') {
+      const opened = await openPanel($).catch(() => undefined)
+
+      return { text: opened?.isPlaced ? 'The panel is open.' : `There is no room for a panel here.\n\n${await listHandoffs($).catch(() => '')}`.trim() }
     }
     if (args === 'list') {
       try {
@@ -810,10 +906,10 @@ export const register: Register = on => {
       const answer = isEarly ? e.messages.findLast(m => m.role === 'assistant') : undefined
       const kept = isEarly ? (answer?.text.trim() && !answer.toolUses.length ? [answer] : []) : unanswered(e.messages)
       const keepsResults = kept.some(m => m.toolResults?.length)
-      const { path, text } = await writeHandoff($, e.messages, keepsResults)
+      const { path, text, message } = await writeHandoff($, e.messages, keepsResults, isEarly)
       const work = await runningWork($)
       const prompts = latestPrompts(isEarly ? e.messages : e.messages.slice(0, e.messages.length - kept.length))
-      $.ui.toast(describeHandoff(text, isEarly), { timeoutMs: TOAST_MS })
+      $.ui.toast(message, { timeoutMs: TOAST_MS })
 
       return {
         messages: [

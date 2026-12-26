@@ -26,6 +26,7 @@ Edits to `SKILL.md` take effect right away. Start a new session after changing a
 /handoff resume               continue from the newest handoff
 /handoff resume <file>        continue from a specific one
 /handoff list                 the newest handoff of every project
+/handoff panel                the same in a panel beside the chat
 /handoff done                 mark this project's work finished, so list leaves it out
 /handoff done off             take that back
 /handoff auto                 from now on, hand off instead of compacting
@@ -40,6 +41,10 @@ Edits to `SKILL.md` take effect right away. Start a new session after changing a
 ```
 
 Handoffs are saved in `~/.claude/handoffs/<project>/`, outside the project, where `<project>` is its path with `-` for `/` (`/home/ann/shop` becomes `-home-ann-shop`). Each new handoff deletes the ones older than 30 days, in every project, but always keeps each project's newest. The age is Claude Code's own `cleanupPeriodDays` setting, which also decides how long it keeps old conversations. To keep a handoff for good, rename it so it no longer starts with a date. Claude Code protects `~/.claude`, so `/handoff` may ask you to approve the write; auto mode below does not ask. In the desktop app the new session starts by itself. In a terminal, type `/clear`, then `/handoff resume`.
+
+### All projects at a glance
+
+`/handoff panel`, or `Show handoffs of all projects` in the right-click menu of the desktop app, opens a panel with every project: those waiting for you first, then those in progress, then the last ones done. Each shows a line Claude wrote for you: what it is about, and what comes next. `Done` and `Reopen` do the same as `/handoff done` and `/handoff done off`. Other chats write handoffs too; `Refresh` shows the newest.
 
 ### Work still running
 
@@ -65,7 +70,7 @@ In the desktop app, `Auto handoff: on` or `off` at the right under the prompt sh
 
 It does not wait for the context to be full: once it is 70% full, the handoff happens between two turns, when nothing is half done. You see a `/compact as an auto handoff` in the chat, and Claude waits for your next message. If a single turn fills the context, the handoff still happens in the middle of it.
 
-Your newest messages are carried over (very long ones lose their middle), and so are any tool results Claude had not used yet. If the handoff cannot be written, normal compaction runs instead. A `/compact` you type yourself always compacts.
+Your newest messages are carried over (very long ones lose their middle), and so are any tool results Claude had not used yet. A short message says so, in your language: what Claude is working on, or what it needs from you. If the handoff cannot be written, normal compaction runs instead. A `/compact` you type yourself always compacts.
 
 This part is a Claude Code mod in `skills/handoff/hooks/`. Run its tests with:
 

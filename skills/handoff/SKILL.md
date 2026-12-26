@@ -1,7 +1,7 @@
 ---
 name: handoff
-description: Use when the user types /handoff to move the current work into a fresh Claude Code session instead of compacting, /handoff resume to pick up work handed off earlier, /handoff auto to hand off by itself whenever the context fills up, /handoff status to see whether that is on, /handoff list to see the handoffs of every project, or /handoff done to mark one finished.
-argument-hint: "[focus for the next session] | resume [file] | auto [off] | auto always [off] | auto on/off project | auto at <percent>/off | status | list | done [off] [folder]"
+description: Use when the user types /handoff to move the current work into a fresh Claude Code session instead of compacting, /handoff resume to pick up work handed off earlier, /handoff auto to hand off by itself whenever the context fills up, /handoff status to see whether that is on, /handoff list or /handoff panel to see the handoffs of every project, or /handoff done to mark one finished.
+argument-hint: "[focus for the next session] | resume [file] | auto [off] | auto always [off] | auto on/off project | auto at <percent>/off | status | list | panel | done [off] [folder]"
 disable-model-invocation: true
 allowed-tools: Bash(git status *), Bash(git diff *), Bash(git log *), Bash(git rev-parse *), Bash(date *), Bash(ls *), Read(~/.claude/handoffs/**)
 ---
@@ -16,7 +16,8 @@ Arguments: `$ARGUMENTS`
 - `auto`, `auto off`, `auto always`, `auto always off`, `auto on project`, `auto off project` or `auto at ...` → the mod in this skill's folder answers these before you see them. If you are reading this, it is not loaded: tell the user auto mode is **not** on, and that restarting Claude Code should load it. Then stop.
 - `status` alone → the mod answers this too. If you are reading this, say that auto mode is not loaded, so it is off, and that restarting Claude Code should load it. Then stop.
 - `done`, alone or followed by `off` and/or a folder path → the mod answers this too. If you are reading this, put the line `> **Done** <YYYY-MM-DD>` under the title of the project's newest handoff (with `off`, remove it). Then stop.
-- `list` alone → the mod answers this too. If you are reading this, list the newest file in each folder beside the handoff folder, newest first: project directory, title, age and first next step. Then stop.
+- `panel` alone → the mod answers this too. If you are reading this, say that the panel needs the mod, and that restarting Claude Code should load it. Then stop.
+- `list` alone → the mod answers this too. If you are reading this, list the newest file in each folder beside the handoff folder, newest first: project directory, its "In short" line (or else its title) and age. Then stop.
 - Anything else → go to **Write**. Non-empty arguments are what the next session should focus on: put that first under Next steps.
 
 **Handoff folder:** `~/.claude/handoffs/<project>/`, where `<project>` is the absolute path of the project root with every `/` replaced by `-` (`/home/ann/shop` → `-home-ann-shop`). If `CLAUDE_CONFIG_DIR` is set, it stands in for `~/.claude`. Never put handoffs in the project itself.
