@@ -16,8 +16,9 @@ jobs:
       matrix:
         skill: [handoff, recap, timewarp]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Versions before 7 cannot check out this repository: it uses SHA-256.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # The newest one, so that a release that breaks the mods shows here. Needs no account.
